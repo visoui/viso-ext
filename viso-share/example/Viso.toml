@@ -1,0 +1,4 @@
+[package]
+name = "share"
+bundle_id = "dev.viso.share"
+version = "0.0.0"

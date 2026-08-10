@@ -1,0 +1,88 @@
+[package]
+name = "viso-device"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/viso-device"
+readme = "README.md"
+description = "Rust abstractions for reading device and OS information across platforms"
+keywords = ["viso", "device", "device-info", "os", "native"]
+categories.workspace = true
+
+## Note: ideally this would be only included when we're building for Android,
+## but Cargo doesn't support target-specific build scripts yet.
+## See: <https://github.com/rust-lang/cargo/issues/4932> and
+## <https://github.com/rust-lang/cargo/issues/14378#issuecomment-2278333431>.
+## We cannot simply use `cfg(target_os = "android")` here,
+## because the build script's notion of a "target" is that of the HOST system,
+## not the target. So if we were to use `cfg(target_os = "android")` here,
+## it would only take effect when building on an Android host itself, which never happens.
+
+[build-dependencies]
+android-build.workspace = true
+
+[dependencies]
+cfg-if.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+# Pinned to match `viso-android-env`'s jni, so the `Env` handed to our
+# `with_activity` closure is the same type we call methods on.
+jni.workspace = true
+viso-android-env.workspace = true
+
+## Apple (iOS + macOS) share `uname` / `sysctl` / `statfs` reads via `libc`.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+libc.workspace = true
+
+## iOS reads UIDevice via UIKit and process/vm info via Foundation.
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2 = { workspace = true }
+## `UIDevice` must be touched on the main thread; `dispatch2::run_on_main`
+## bounces the reads there. `run_on_main` / `MainThreadMarker` live behind the
+## `objc2` feature.
+dispatch2 = { workspace = true, features = ["objc2"] }
+objc2-foundation = { workspace = true, features = [
+    "NSObject",
+    "NSString",
+    "NSProcessInfo",
+    "NSUUID",
+    # `NSProcessInfo.environment` hands back an `NSDictionary` we look
+    # `SIMULATOR_MODEL_IDENTIFIER` up in.
+    "NSDictionary",
+    # `NSHomeDirectory()` (the `statfs` path) is a path-utilities free function.
+    "NSPathUtilities",
+] }
+objc2-ui-kit = { workspace = true, features = ["UIDevice"] }
+
+## macOS reads system facts from `sysctl` (via libc), the OS version from
+## Foundation, the computer name from SystemConfiguration, and the system GUID
+## from IOKit. The IOKit / SystemConfiguration C entry points are hand-declared
+## in `os/macos/mod.rs`; Core Foundation gives us the CF string/dictionary types
+## they hand back.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { workspace = true }
+objc2-foundation = { workspace = true, features = [
+    "NSObject",
+    "NSString",
+    "NSProcessInfo",
+] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "CFBase",
+    "CFString",
+] }
+
+## Windows reads system info via Win32 and the rest from the registry.
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_SystemInformation",
+    "Win32_System_WindowsProgramming",
+    "Win32_System_Registry",
+    # `RtlGetVersion` is a kernel (DDK) API, exposed under the `Wdk` namespace.
+    "Wdk_System_SystemServices",
+] }
+windows-core = { workspace = true }

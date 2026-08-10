@@ -1,0 +1,92 @@
+[package]
+name = "viso-video"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/viso-video"
+readme = "README.md"
+description = "Frame-accurate video decode and encode for Viso apps, through each platform's hardware codecs"
+keywords = ["viso", "video", "decode", "encode", "codec"]
+categories.workspace = true
+
+# The picture vocabulary (`Nv12`, `Transfer`) and its RGBA conversion.
+
+[dependencies]
+viso-media = { path = "../../viso/crates/media", version = "0.1.0" }
+
+# AVAssetReader over a VideoToolbox decoder: Y′CbCr pixel buffers, read in
+# place.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSArray",
+    "NSData",
+    "NSDictionary",
+    "NSError",
+    "NSString",
+    "NSURL",
+    "NSValue",
+] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "CFString",
+    "CFDictionary",
+    "CFCGTypes",
+    "objc2",
+] }
+objc2-core-media = { version = "0.3", default-features = false, features = [
+    "std",
+    "objc2",
+    "objc2-core-video",
+    "CMFormatDescription",
+    "CMSampleBuffer",
+    "CMTime",
+    "CMTimeRange",
+] }
+objc2-core-video = { version = "0.3", default-features = false, features = [
+    "std",
+    "objc2",
+    "CVBase",
+    "CVBuffer",
+    "CVImageBuffer",
+    "CVPixelBuffer",
+    "CVReturn",
+] }
+objc2-av-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "objc2-core-media",
+    "objc2-core-video",
+    "objc2-core-foundation",
+    "AVAsset",
+    "AVAssetReader",
+    "AVAssetReaderOutput",
+    "AVAssetTrack",
+    "AVMediaFormat",
+] }
+
+# GStreamer, opened at run time; the file through `libc`.
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
+# The NDK's extractor and codecs; the file opened through `libc`.
+[target.'cfg(target_os = "android")'.dependencies]
+libc = "0.2"
+
+# Media Foundation: the source reader, decoding on a Direct3D 11 device,
+# and the encoder transforms.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Media_MediaFoundation",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Ole",
+    "Win32_System_Variant",
+] }

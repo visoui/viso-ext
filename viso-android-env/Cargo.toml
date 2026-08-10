@@ -1,0 +1,21 @@
+[package]
+name = "viso-android-env"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/viso-android-env"
+readme = "README.md"
+description = "Access Android state and native Java objects managed by UI toolkits from Rust"
+keywords = ["viso", "android", "environment", "java", "jni"]
+categories = ["gui", "os", "os::android-apis"]
+
+[dependencies]
+jni.workspace = true
+ndk-context = { version = "0.1.1", optional = true }
+
+[features]
+default = ["ndk-context"]
+ndk-context = ["dep:ndk-context"]

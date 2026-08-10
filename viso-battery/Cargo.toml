@@ -1,0 +1,84 @@
+[package]
+name = "viso-battery"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/viso-battery"
+readme = "README.md"
+description = "Rust abstractions for reading battery level, charging state, and power-save mode across platforms"
+keywords = ["viso", "battery", "power", "charge", "native"]
+categories.workspace = true
+
+## Note: ideally this would be only included when we're building for Android,
+## but Cargo doesn't support target-specific build scripts yet.
+## See: <https://github.com/rust-lang/cargo/issues/4932> and
+## <https://github.com/rust-lang/cargo/issues/14378#issuecomment-2278333431>.
+
+[build-dependencies]
+android-build.workspace = true
+
+[dependencies]
+cfg-if.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni.workspace = true
+viso-android-env.workspace = true
+
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2.workspace = true
+## `UIDevice` must be touched on the main thread; `dispatch2::run_on_main`
+## bounces reads there from whatever thread the caller is on. `run_on_main` and
+## its `MainThreadMarker` integration are gated behind dispatch2's `objc2` feature.
+dispatch2 = { workspace = true, features = ["objc2"] }
+## `block2` + the `NSNotification`/`NSOperation` features give us
+## `NSNotificationCenter.addObserverForName:object:queue:usingBlock:`, which is
+## how we observe the UIKit battery-change notifications.
+block2.workspace = true
+objc2-foundation = { workspace = true, features = [
+    "NSNotification",
+    "NSObject",
+    "NSOperation",
+    "NSProcessInfo",
+    "NSString",
+    "block2",
+] }
+objc2-ui-kit = { workspace = true, features = [
+    "UIDevice",
+    "UIResponder",
+] }
+
+## macOS reads power sources through IOKit and low-power state through Foundation.
+## The IOKit `IOPS*` C entry points are hand-declared in `os/macos.rs` (there's
+## no `objc2-io-kit` in our dependency set), so we only need Core Foundation for
+## the CF container/number/string types they hand back.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { workspace = true }
+objc2-foundation = { workspace = true, features = [
+    "NSNotification",
+    "NSObject",
+    "NSProcessInfo",
+    "NSString",
+] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "CFArray",
+    "CFDictionary",
+    "CFRunLoop",
+    "CFString",
+    "CFNumber",
+] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+## `async-io` picks zbus's async-io executor backend (the workspace leaves the
+## backend unselected); `blocking-api` gives us the synchronous proxy wrappers.
+zbus = { workspace = true, features = ["async-io", "blocking-api"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_Power",
+    "Win32_System_SystemServices",
+] }

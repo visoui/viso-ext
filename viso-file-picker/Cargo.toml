@@ -1,0 +1,133 @@
+[package]
+name = "viso-file-picker"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/viso-file-picker"
+readme = "README.md"
+description = "Native file and media pickers on every platform, each on the OS's own API"
+keywords = ["viso", "file", "picker", "dialog", "native"]
+categories.workspace = true
+
+## Android: the Java half compiled into a dex the crate embeds. Cargo has no
+## target-specific build scripts, so the script runs everywhere and does
+## nothing off Android.
+
+[build-dependencies]
+android-build.workspace = true
+
+[features]
+default = ["desktop"]
+# Linux and the BSDs: the desktop portal's file chooser on the session bus.
+# Off (an embedded build, which has no session bus), every dialog reports
+# unsupported. No effect elsewhere.
+desktop = ["dep:zbus"]
+
+[dependencies]
+viso-common.workspace = true
+
+# macOS and iOS: the panels and pickers run on the main thread, reached
+# through the main dispatch queue from any other.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+block2.workspace = true
+dispatch2 = { workspace = true, features = ["objc2"] }
+objc2.workspace = true
+objc2-foundation = { workspace = true, features = [
+    "block2",
+    "NSArray",
+    "NSEnumerator",
+    "NSError",
+    "NSFileManager",
+    "NSItemProvider",
+    "NSObject",
+    "NSPathUtilities",
+    "NSProgress",
+    "NSString",
+    "NSURL",
+] }
+objc2-uniform-type-identifiers = { workspace = true, features = [
+    "UTCoreTypes",
+    "UTType",
+] }
+
+# macOS: NSOpenPanel and NSSavePanel.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { workspace = true, features = [
+    "block2",
+    "objc2-uniform-type-identifiers",
+    "NSApplication",
+    "NSOpenPanel",
+    "NSPanel",
+    "NSResponder",
+    "NSSavePanel",
+    "NSWindow",
+] }
+
+# iOS: UIDocumentPickerViewController, and PHPickerViewController for media.
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2-photos-ui = { workspace = true, features = ["PHPicker"] }
+objc2-ui-kit = { workspace = true, features = [
+    "block2",
+    "objc2-uniform-type-identifiers",
+    "UIApplication",
+    "UIDocumentPickerViewController",
+    "UIPresentationController",
+    "UIResponder",
+    "UIScene",
+    "UIView",
+    "UIViewController",
+    "UIWindow",
+    "UIWindowScene",
+] }
+
+# Windows: the common item dialogs.
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { workspace = true, features = [
+    "std",
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+# Linux and the BSDs (`desktop`): the XDG desktop portal over the session bus.
+[target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))'.dependencies]
+zbus = { workspace = true, optional = true, features = ["blocking-api", "async-io"] }
+
+# Android: JNI into the crate's own Java class; the VM and the framework's
+# Activity come from `viso-android-env`.
+[target.'cfg(target_os = "android")'.dependencies]
+jni-sys = "0.4"
+viso-android-env.workspace = true
+
+# Web: a file input and a download link.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+wasm-bindgen = "0.2.128"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = [
+    "Blob",
+    "BlobPropertyBag",
+    "Document",
+    "DomException",
+    "Element",
+    "Event",
+    "EventTarget",
+    "File",
+    "FileList",
+    "HtmlAnchorElement",
+    "HtmlElement",
+    "HtmlInputElement",
+    "Node",
+    "Url",
+    "Window",
+] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2.workspace = true
+objc2-app-kit = { workspace = true, features = ["NSApplication", "NSResponder", "NSRunningApplication"] }

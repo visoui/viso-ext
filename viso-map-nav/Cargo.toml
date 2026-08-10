@@ -1,0 +1,25 @@
+[package]
+name = "viso-map-nav"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/viso-map-nav"
+readme = "README.md"
+description = "Offline place search, routing, turn-by-turn navigation and elevation profiles for Viso map apps"
+keywords = ["viso", "map", "routing", "navigation", "geocoding"]
+categories.workspace = true
+
+[dependencies]
+# Inflate for PNG elevation tiles and zipped SRTM files, in pure Rust.
+miniz_oxide = "0.9"
+
+[[bench]]
+name = "nav"
+harness = false
+
+[[bench]]
+name = "ch"
+harness = false

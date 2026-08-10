@@ -1,0 +1,19 @@
+[package]
+name = "viso-share-example"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Buttons that hand text, a URL, a file of the app's own, all three, or a
+# file the user picks to the platform's share sheet.
+[dependencies]
+viso = { path = "../../../viso/crates/viso" }
+viso-share = { path = ".." }
+viso-file-picker = { path = "../../viso-file-picker" }
+
+# An app of its own, outside the extensions' workspace.
+[workspace]
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

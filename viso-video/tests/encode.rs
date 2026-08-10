@@ -1,0 +1,499 @@
+//! Pictures coded by the platform's encoder and read back: files and
+//! streams that `ffprobe` and `ffmpeg` take as they are, each picture's
+//! index stamped into it in blocks and found again after coding.
+//!
+//! Where the platform has no encoder, or `ffmpeg` is not installed, a test
+//! says so and passes.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use viso_video::{
+    Codec, EncoderConfig, Nv12, Picture, StreamEncoder, Transfer, VideoEncoder, VideoError,
+    YuvMatrix,
+};
+
+/// Bits of the index stamped into each picture.
+const BITS: u32 = 10;
+/// A stamp block's side, in pixels.
+const BLOCK: usize = 32;
+
+fn tool(name: &str) -> bool {
+    Command::new(name)
+        .arg("-version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("viso-video-encode-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.join(name)
+}
+
+/// Picture `n`'s planes: a gradient that drifts with `n`, the index's bits
+/// in a row of blocks along the top, black or white.
+fn planes(n: u32, w: usize, h: usize, wide: bool) -> (Vec<u8>, Vec<u8>) {
+    let bytes = if wide { 2 } else { 1 };
+    let mut y = vec![0u8; w * h * bytes];
+    let mut uv = vec![0u8; w * h / 2 * bytes];
+    let put = |plane: &mut [u8], i: usize, v8: u32| {
+        if wide {
+            let v = ((v8 * 4) << 6) as u16;
+            plane[i * 2..i * 2 + 2].copy_from_slice(&v.to_le_bytes());
+        } else {
+            plane[i] = v8 as u8;
+        }
+    };
+    for r in 0..h {
+        for c in 0..w {
+            let block = c / BLOCK;
+            let v = if r < BLOCK && block < BITS as usize {
+                if n >> block & 1 == 1 { 235 } else { 16 }
+            } else {
+                16 + ((c + r + n as usize * 4) % 220) as u32
+            };
+            put(&mut y, r * w + c, v);
+        }
+    }
+    for r in 0..h / 2 {
+        for c in 0..w / 2 {
+            let (cb, cr) = if r < BLOCK / 2 {
+                (128, 128)
+            } else {
+                (64 + ((c + n as usize) % 128) as u32, 64 + (r % 128) as u32)
+            };
+            put(&mut uv, r * w + c * 2, cb);
+            put(&mut uv, r * w + c * 2 + 1, cr);
+        }
+    }
+    (y, uv)
+}
+
+fn nv12<'a>(
+    y: &'a [u8],
+    uv: &'a [u8],
+    w: usize,
+    h: usize,
+    wide: bool,
+    transfer: Transfer,
+) -> Nv12<'a> {
+    let stride = w * if wide { 2 } else { 1 };
+    Nv12 {
+        width: w as u32,
+        height: h as u32,
+        y,
+        y_stride: stride,
+        uv,
+        uv_stride: stride,
+        matrix: if wide {
+            YuvMatrix::Bt2020
+        } else {
+            YuvMatrix::Bt709
+        },
+        full_range: false,
+        left_chroma: true,
+        wide,
+        transfer,
+    }
+}
+
+/// The index stamped in a gray picture.
+fn stamp(gray: &[u8], w: usize) -> u32 {
+    (0..BITS).fold(0, |n, b| {
+        let at = (BLOCK / 2) * w + b as usize * BLOCK + BLOCK / 2;
+        n | (u32::from(gray[at] > 128) << b)
+    })
+}
+
+/// The pictures `ffmpeg` decodes from `path`, as gray rows.
+fn decoded(path: &Path, w: usize, h: usize) -> Vec<Vec<u8>> {
+    let out = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(path)
+        .args(["-f", "rawvideo", "-pix_fmt", "gray", "-"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out.stdout.chunks_exact(w * h).map(<[u8]>::to_vec).collect()
+}
+
+fn probe(path: &Path, entries: &str) -> String {
+    let out = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            entries,
+        ])
+        .args(["-of", "default=noprint_wrappers=1"])
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// The pictures `ffprobe` finds a decoder can begin at.
+fn keyframes(path: &Path) -> Vec<usize> {
+    probe(path, "frame=key_frame")
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| l.trim() == "key_frame=1")
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// Opens the encoder, or says why the test passes without one.
+fn open<T>(made: Result<T, VideoError>) -> Option<T> {
+    match made {
+        Ok(e) => Some(e),
+        Err(VideoError::Unsupported) => {
+            eprintln!("no encoder on this platform; skipped");
+            None
+        }
+        Err(e) => panic!("{e}"),
+    }
+}
+
+fn pts(i: u32, fps: f64) -> Duration {
+    Duration::from_secs_f64(f64::from(i) / fps)
+}
+
+fn file_round_trip(name: &str, config: EncoderConfig, frames: u32) -> Option<PathBuf> {
+    if !tool("ffmpeg") {
+        eprintln!("ffmpeg not installed; skipped");
+        return None;
+    }
+    let (w, h) = (config.width as usize, config.height as usize);
+    let wide = config.depth() == 10;
+    let path = scratch(name);
+    let mut video = open(VideoEncoder::create(&path, config))?;
+    for i in 0..frames {
+        let (y, uv) = planes(i, w, h, wide);
+        video
+            .push(
+                Picture::Nv12(nv12(&y, &uv, w, h, wide, config.transfer)),
+                pts(i, config.frame_rate),
+            )
+            .unwrap();
+    }
+    video.finish().unwrap();
+    let pictures = decoded(&path, w, h);
+    assert_eq!(pictures.len(), frames as usize);
+    for (i, p) in pictures.iter().enumerate() {
+        assert_eq!(stamp(p, w), i as u32, "picture {i}");
+    }
+    Some(path)
+}
+
+#[test]
+fn an_h264_file_holds_every_picture_in_order_with_its_keyframes() {
+    let config = EncoderConfig::new(640, 360, 30.0).keyframe_interval(30);
+    let Some(path) = file_round_trip("h264.mp4", config, 75) else {
+        return;
+    };
+    let info = probe(
+        &path,
+        "stream=codec_name,width,height,pix_fmt,nb_frames,r_frame_rate",
+    );
+    for want in [
+        "codec_name=h264",
+        "width=640",
+        "height=360",
+        "pix_fmt=yuv420p",
+        "nb_frames=75",
+        "r_frame_rate=30/1",
+    ] {
+        assert!(info.contains(want), "{want} in\n{info}");
+    }
+    let duration = probe(&path, "format=duration");
+    let secs: f64 = duration
+        .trim()
+        .trim_start_matches("duration=")
+        .parse()
+        .unwrap();
+    assert!((secs - 2.5).abs() < 0.05, "{secs}");
+    assert_eq!(keyframes(&path), [0, 30, 60]);
+}
+
+#[test]
+fn hdr_is_coded_as_ten_bit_hevc_tagged_pq() {
+    let config = EncoderConfig::new(640, 360, 25.0)
+        .codec(Codec::Hevc)
+        .transfer(Transfer::Pq);
+    let Some(path) = file_round_trip("hevc-pq.mp4", config, 20) else {
+        return;
+    };
+    let info = probe(
+        &path,
+        "stream=codec_name,codec_tag_string,pix_fmt,color_transfer,color_primaries,color_space",
+    );
+    for want in [
+        "codec_name=hevc",
+        "codec_tag_string=hvc1",
+        "pix_fmt=yuv420p10le",
+        "color_transfer=smpte2084",
+        "color_primaries=bt2020",
+        "color_space=bt2020nc",
+    ] {
+        assert!(info.contains(want), "{want} in\n{info}");
+    }
+}
+
+#[test]
+fn eight_bit_hevc_and_bgra_rows_code_too() {
+    if !tool("ffmpeg") {
+        return;
+    }
+    let (w, h) = (320usize, 240usize);
+    let config = EncoderConfig::new(w as u32, h as u32, 30.0).codec(Codec::Hevc);
+    let path = scratch("hevc-bgra.mp4");
+    let Some(mut video) = open(VideoEncoder::create(&path, config)) else {
+        return;
+    };
+    for i in 0..10u32 {
+        // Gray rows: B = G = R, so the luma is the value again.
+        let (y, _) = planes(i, w, h, false);
+        let bgra: Vec<u8> = y
+            .iter()
+            .flat_map(|&v| {
+                let full = ((f32::from(v) - 16.0) * 255.0 / 219.0).clamp(0.0, 255.0) as u8;
+                [full, full, full, 255]
+            })
+            .collect();
+        video
+            .push(
+                Picture::Bgra {
+                    data: &bgra,
+                    stride: w * 4,
+                },
+                pts(i, 30.0),
+            )
+            .unwrap();
+    }
+    video.finish().unwrap();
+    assert!(probe(&path, "stream=codec_name").contains("hevc"));
+    let pictures = decoded(&path, w, h);
+    assert_eq!(pictures.len(), 10);
+    for (i, p) in pictures.iter().enumerate() {
+        assert_eq!(stamp(p, w), i as u32, "picture {i}");
+    }
+}
+
+#[test]
+fn a_stream_is_an_annex_b_sequence_a_decoder_joins_at_any_keyframe() {
+    if !tool("ffmpeg") {
+        return;
+    }
+    let (w, h) = (640usize, 360usize);
+    let config = EncoderConfig::new(w as u32, h as u32, 60.0)
+        .keyframe_interval(600)
+        .realtime(true);
+    let Some(mut stream) = open(StreamEncoder::new(config)) else {
+        return;
+    };
+    let mut packets = Vec::new();
+    for i in 0..40u32 {
+        let (y, uv) = planes(i, w, h, false);
+        let picture = Picture::Nv12(nv12(&y, &uv, w, h, false, Transfer::Sdr));
+        if i == 25 {
+            stream.push_keyframe(picture, pts(i, 60.0)).unwrap();
+        } else {
+            stream.push(picture, pts(i, 60.0)).unwrap();
+        }
+        while let Some(p) = stream.next_packet().unwrap() {
+            packets.push(p);
+        }
+    }
+    assert!(
+        stream
+            .push(
+                Picture::Nv12(nv12(&[], &[], w, h, false, Transfer::Sdr)),
+                pts(50, 60.0)
+            )
+            .is_err()
+    );
+    stream.flush().unwrap();
+    while let Some(p) = stream.next_packet().unwrap() {
+        packets.push(p);
+    }
+    assert_eq!(packets.len(), 40);
+    for (i, p) in packets.iter().enumerate() {
+        assert_eq!(p.pts, pts(i as u32, 60.0), "packet {i}");
+        assert_eq!(p.keyframe, i == 0 || i == 25, "packet {i}");
+    }
+    let sets = stream
+        .parameter_sets()
+        .expect("the stream's parameter sets");
+    // The whole stream, and the stream joined at the forced keyframe.
+    for (from, name) in [(0usize, "all.h264"), (25, "joined.h264")] {
+        let bytes: Vec<u8> = packets[from..]
+            .iter()
+            .flat_map(|p| p.annex_b(&sets))
+            .collect();
+        let path = scratch(name);
+        std::fs::write(&path, bytes).unwrap();
+        let pictures = decoded(&path, w, h);
+        assert_eq!(pictures.len(), 40 - from, "{name}");
+        for (k, p) in pictures.iter().enumerate() {
+            assert_eq!(stamp(p, w), (from + k) as u32, "{name} picture {k}");
+        }
+    }
+}
+
+#[test]
+fn a_bad_config_or_picture_is_refused() {
+    assert!(StreamEncoder::new(EncoderConfig::new(641, 360, 30.0)).is_err());
+    assert!(matches!(
+        StreamEncoder::new(EncoderConfig::new(640, 360, 30.0).codec(Codec::Vp9)),
+        Err(VideoError::Unsupported)
+    ));
+    assert!(
+        StreamEncoder::new(EncoderConfig::new(640, 360, 30.0).transfer(Transfer::Hlg)).is_err()
+    );
+}
+
+/// Pictures a second coded at 1080p, file and stream: run with
+/// `--ignored --nocapture`.
+#[test]
+#[ignore]
+fn throughput_at_1080p() {
+    let (w, h) = (1920usize, 1080usize);
+    let frames = 240u32;
+    let pictures: Vec<(Vec<u8>, Vec<u8>)> = (0..8).map(|i| planes(i, w, h, false)).collect();
+    for (codec, realtime) in [
+        (Codec::H264, false),
+        (Codec::H264, true),
+        (Codec::Hevc, false),
+        (Codec::Hevc, true),
+    ] {
+        let config = EncoderConfig::new(w as u32, h as u32, 60.0)
+            .codec(codec)
+            .realtime(realtime);
+        let Some(mut stream) = open(StreamEncoder::new(config)) else {
+            return;
+        };
+        let mut bytes = 0usize;
+        let mut latency = Duration::ZERO;
+        let start = Instant::now();
+        for i in 0..frames {
+            let (y, uv) = &pictures[i as usize % pictures.len()];
+            let pushed = Instant::now();
+            stream
+                .push(
+                    Picture::Nv12(nv12(y, uv, w, h, false, Transfer::Sdr)),
+                    pts(i, 60.0),
+                )
+                .unwrap();
+            if realtime {
+                // One picture at a time, as a live stream sends them.
+                let p = stream
+                    .wait_packet(Duration::from_secs(2))
+                    .unwrap()
+                    .expect("a realtime encoder hands each picture straight out");
+                latency += pushed.elapsed();
+                bytes += p.data.len();
+            }
+            while let Some(p) = stream.next_packet().unwrap() {
+                bytes += p.data.len();
+            }
+        }
+        stream.flush().unwrap();
+        while let Some(p) = stream.next_packet().unwrap() {
+            bytes += p.data.len();
+        }
+        let secs = start.elapsed().as_secs_f64();
+        eprintln!(
+            "{codec:?} realtime={realtime}: {:.0} fps, {:.2} Mbit/s at 60 fps{}",
+            f64::from(frames) / secs,
+            bytes as f64 * 8.0 / (f64::from(frames) / 60.0) / 1e6,
+            if realtime {
+                format!(
+                    ", {:.2} ms a picture pushed to packet",
+                    latency.as_secs_f64() * 1e3 / f64::from(frames)
+                )
+            } else {
+                String::new()
+            }
+        );
+    }
+}
+
+/// Files this crate writes, read back by its own decoder: every picture, its
+/// time and its index, and a seek that lands on the very frame.
+#[test]
+fn its_own_files_decode_frame_exactly() {
+    use viso_video::{Seek, VideoDecoder, mock};
+    let (w, h, frames) = (320u32, 192u32, 48u32);
+    for config in [
+        EncoderConfig::new(w, h, 24.0).keyframe_interval(12),
+        EncoderConfig::new(w, h, 24.0)
+            .keyframe_interval(12)
+            .codec(Codec::Hevc)
+            .transfer(Transfer::Pq),
+    ] {
+        let wide = config.depth() == 10;
+        let path = scratch(&format!("own-{:?}-{}.mp4", config.codec, config.depth()));
+        let Some(mut video) = open(VideoEncoder::create(&path, config)) else {
+            return;
+        };
+        let (mut y, mut uv) = (Vec::new(), Vec::new());
+        for i in 0..frames {
+            mock::planes(i, w, h, wide, &mut y, &mut uv);
+            let picture = mock::picture(w, h, wide, config.transfer, &y, &uv);
+            match video.push(Picture::Nv12(picture), pts(i, 24.0)) {
+                // An encoder that opens at this depth but cannot code it.
+                Err(VideoError::Unsupported) => return,
+                other => other.unwrap(),
+            }
+        }
+        match video.finish() {
+            Err(VideoError::Unsupported) => return,
+            other => other.unwrap(),
+        }
+        let mut decoder = match VideoDecoder::open(&path) {
+            Err(VideoError::Unsupported) => return,
+            other => other.unwrap(),
+        };
+        let info = *decoder.info();
+        assert_eq!((info.width, info.height), (w, h));
+        assert_eq!(info.codec, config.codec);
+        assert_eq!(info.transfer, config.transfer);
+        assert_eq!(info.bit_depth, config.depth());
+        assert_eq!(info.frames, Some(u64::from(frames)));
+        let mut n = 0;
+        while let Some(frame) = decoder.next_frame().unwrap() {
+            assert_eq!(
+                mock::counter(&frame.picture),
+                Some(n),
+                "{:?} frame {n}",
+                config.codec
+            );
+            let drift = frame.pts.abs_diff(pts(n, 24.0));
+            assert!(
+                drift < Duration::from_millis(1),
+                "frame {n} at {:?}",
+                frame.pts
+            );
+            n += 1;
+        }
+        assert_eq!(n, frames);
+        for at in [37u32, 5, 47, 12] {
+            decoder.seek(Seek::Frame(u64::from(at))).unwrap();
+            let frame = decoder.next_frame().unwrap().expect("a frame");
+            assert_eq!(mock::counter(&frame.picture), Some(at), "seek to {at}");
+        }
+    }
+}

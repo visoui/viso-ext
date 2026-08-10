@@ -1,0 +1,81 @@
+[package]
+name = "viso-local-notification"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/viso-local-notification"
+readme = "README.md"
+description = "Local notifications for Viso apps on each platform's own API: show, replace and withdraw them, and ask the user's leave"
+keywords = ["viso", "notification", "local-notification", "permission", "native"]
+categories.workspace = true
+
+# Android: the Java half compiled into a dex the crate embeds.
+
+[build-dependencies]
+android-build.workspace = true
+
+[features]
+default = ["desktop"]
+# Linux and the BSDs: the desktop's notification server on the session bus.
+# Off (an embedded build, which has no session bus), notifications report
+# unsupported. No effect elsewhere.
+desktop = ["dep:zbus"]
+
+[dependencies]
+viso-common.workspace = true
+
+# UserNotifications, with a delegate the crate defines.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+objc2.workspace = true
+block2.workspace = true
+objc2-foundation = { workspace = true, features = [
+    "block2",
+    "NSArray",
+    "NSBundle",
+    "NSError",
+    "NSObject",
+    "NSString",
+] }
+objc2-user-notifications = { workspace = true, features = [
+    "block2",
+    "UNError",
+    "UNNotification",
+    "UNNotificationContent",
+    "UNNotificationRequest",
+    "UNNotificationSettings",
+    "UNNotificationTrigger",
+    "UNUserNotificationCenter",
+] }
+
+# NotificationManager through the crate's Java, with the framework's
+# Activity from `viso-android-env`.
+[target.'cfg(target_os = "android")'.dependencies]
+jni-sys = "0.4"
+viso-android-env.workspace = true
+
+# `org.freedesktop.Notifications` on the session bus.
+[target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))'.dependencies]
+zbus = { workspace = true, optional = true, features = ["async-io", "blocking-api"] }
+
+# A tray icon's balloon, which Windows 10 and later show as a toast.
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+# The browser's Notification API.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+wasm-bindgen = "0.2.128"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = [
+    "DomException",
+    "Notification",
+    "NotificationOptions",
+    "NotificationPermission",
+] }

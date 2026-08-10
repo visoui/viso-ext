@@ -1,0 +1,90 @@
+[workspace]
+resolver = "3"
+
+members = [
+    "viso-android-env",
+    "viso-audio",
+    "viso-auth",
+    "viso-auth-web",
+    "viso-background",
+    "viso-battery",
+    "viso-ble",
+    "viso-brightness",
+    "viso-camera",
+    "viso-common",
+    "viso-connectivity",
+    "viso-device",
+    "viso-dir",
+    "viso-file-picker",
+    "viso-geolocator",
+    "viso-local-notification",
+    "viso-map-build",
+    "viso-map-nav",
+    "viso-midi",
+    "viso-net",
+    "viso-network",
+    "viso-open",
+    "viso-print",
+    "viso-push",
+    "viso-pty",
+    "viso-screen-capture",
+    "viso-secure-storage",
+    "viso-sensors",
+    "viso-share",
+    "viso-tiles",
+    "viso-video",
+    "viso-xr-remote"
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+authors = ["Athan <athanxiao@gmail.com>"]
+homepage = "https://viso.im/"
+categories = ["os", "hardware-support", "api-bindings"]
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/visoui/viso-ext"
+
+
+[workspace.dependencies]
+cfg-if = "1.0.4"
+log = "0.4.33"
+viso-common = { version = "0.1.0", path = "viso-common" }
+uuid = "1.24.0"
+bitflags = "2.13"
+
+## Android-specific dependencies used in multiple crates in the workspace.
+jni = { version = "0.22.4", default-features = false }
+viso-android-env = { path = "viso-android-env", version = "0.1.0" }
+
+# Apple (macOS/iOS/tvOS)
+block2 = "0.6.2"
+dispatch2 = { version = "0.3.1", default-features = false, features = ["std"] }
+objc2 = "0.6.4"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [ "std", ] }
+objc2-authentication-services = { version = "0.3.2", default-features = false, features = ["std",] }
+objc2-core-bluetooth = { version = "0.3.2", default-features = false, features = [ "std", ] }
+objc2-core-location = { version = "0.3.2", default-features = false, features = [ "std", ] }
+objc2-core-motion = { version = "0.3.2", default-features = false, features = [ "std", ] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = [ "std", ] }
+objc2-local-authentication = { version = "0.3.2", default-features = false, features = [ "std", ] }
+objc2-pdf-kit = { version = "0.3.2", default-features = false, features = [ "std", ] }
+objc2-photos-ui = { version = "0.3.2", default-features = false, features = [ "std", ] }
+objc2-ui-kit = { version = "0.3.2", default-features = false, features = [ "std", ] }
+objc2-uniform-type-identifiers = { version = "0.3.2", default-features = false, features = [ "std", ] }
+objc2-user-notifications = { version = "0.3.2", default-features = false, features = [ "std", ] }
+
+# Android
+android-build = "0.1.4"
+
+# Linux
+zbus = { version = "5.19", default-features = false }
+libc = "0.2.189"
+
+# Windows
+windows-core = { version = "0.62.2", default-features = false }
+windows = { version = "0.62.2", default-features = false }
+# WinRT async types (IAsyncOperation, etc.) split out of `windows` in 0.62.
+windows-future = { version = "0.3.2", default-features = false, features = ["std"] }
+# WinRT collection interfaces (IIterable, etc.) split out of `windows` in 0.62.
+windows-collections = { version = "0.3.2", default-features = false }

@@ -1,0 +1,55 @@
+[package]
+name = "viso-connectivity"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/viso-connectivity"
+readme = "README.md"
+description = "Rust abstractions for querying network connection types and watching connectivity changes across platforms"
+keywords = ["viso", "connectivity", "network", "wifi", "native"]
+categories.workspace = true
+
+## Note: ideally this would be only included when we're building for Android,
+## but Cargo doesn't support target-specific build scripts yet.
+
+[build-dependencies]
+android-build.workspace = true
+
+[dependencies]
+cfg-if.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+# Pinned to match `viso-android-env`'s jni, so the `JNIEnv` handed to our
+# `with_activity` closure is the same type we call methods on.
+jni = { version = "0.22.4", default-features = false }
+# Use the local `viso-android-env` (default `ndk-context` backend), same as the
+# other sibling crates.
+viso-android-env = { path = "../viso-android-env", version = "0.1.0" }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2.workspace = true
+dispatch2 = { workspace = true, features = ["objc2"] }
+block2.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+dispatch2 = { workspace = true, features = ["objc2"] }
+block2.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { workspace = true, features = ["async-io", "blocking-api"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { workspace = true, features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Networking_Connectivity",
+] }
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+wasm-bindgen = "0.2.128"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["EventTarget", "Navigator", "Window"] }

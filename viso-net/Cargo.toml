@@ -1,0 +1,76 @@
+[package]
+name = "viso-net"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/viso-net"
+readme = "README.md"
+description = "HTTP for Viso apps over each platform's own network stack: an easy client with interceptors, JSON and ASUN bodies"
+keywords = ["viso", "http", "client", "asun", "native"]
+categories.workspace = true
+
+# Android: the Java half compiled into a dex the crate embeds.
+
+[build-dependencies]
+android-build.workspace = true
+
+[features]
+default = ["asun"]
+# ASUN bodies, text and binary.
+asun = ["dep:asun"]
+# JSON bodies through serde.
+json = ["dep:serde", "dep:serde_json"]
+
+[dependencies]
+asun = { version = "1.2", optional = true }
+serde = { version = "1", optional = true }
+serde_json = { version = "1", optional = true }
+
+# URLSession, with a delegate the crate defines.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+objc2.workspace = true
+block2.workspace = true
+objc2-foundation = { workspace = true, features = [
+    "block2",
+    "NSArray",
+    "NSData",
+    "NSDate",
+    "NSDictionary",
+    "NSEnumerator",
+    "NSError",
+    "NSObject",
+    "NSOperation",
+    "NSStream",
+    "NSString",
+    "NSURL",
+    "NSURLError",
+    "NSURLRequest",
+    "NSURLResponse",
+    "NSURLSession",
+] }
+
+# HttpURLConnection through the crate's Java.
+[target.'cfg(target_os = "android")'.dependencies]
+jni-sys = "0.4"
+viso-android-env.workspace = true
+
+# libcurl, opened at run time.
+[target.'cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))'.dependencies]
+libc.workspace = true
+
+# WinHTTP, asynchronous.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WinHttp"] }
+
+# `fetch`, and the page's clock and timers.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+wasm-bindgen = "0.2.128"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+
+[dev-dependencies]
+asun = "1.2"
+serde = { version = "1", features = ["derive"] }

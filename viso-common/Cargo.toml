@@ -1,0 +1,13 @@
+[package]
+name = "viso-common"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/viso-common"
+readme = "README.md"
+description = "Shared types and functions used by other viso crates"
+keywords = ["viso", "types", "shared", "platform"]
+categories.workspace = true

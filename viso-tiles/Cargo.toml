@@ -1,0 +1,39 @@
+[package]
+name = "viso-tiles"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/viso-tiles"
+readme = "README.md"
+description = "Map tiles for Viso apps: PMTiles and MBTiles archives on disk or over HTTP, XYZ sources with a disk cache, TileJSON and offline region downloads"
+keywords = ["viso", "map", "pmtiles", "mbtiles", "tiles"]
+categories.workspace = true
+
+[dependencies]
+viso-common.workspace = true
+viso-net = { path = "../viso-net", version = "0.1.0", default-features = false }
+# Deflate for gzip-compressed tiles and directories, in pure Rust.
+miniz_oxide = "0.9"
+# Brotli and Zstandard decoders for tiles and directories, in pure Rust.
+brotli-decompressor = { version = "6.2", default-features = false, features = ["std"] }
+ruzstd = { version = "0.9", default-features = false, features = ["std", "hash"] }
+
+# The disk cache's default place, off the web.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+viso-dir = { path = "../viso-dir", version = "0.1.0" }
+
+# The page's own task queue, which runs HTTP-backed lookups.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+wasm-bindgen-futures = "0.4"
+
+[dev-dependencies]
+# A Brotli encoder, to make streams the tests and benches unpack.
+brotli = { version = "8", default-features = false, features = ["std"] }
+ruzstd = { version = "0.9", default-features = false, features = ["std", "hash"] }
+
+[[bench]]
+name = "lookup"
+harness = false

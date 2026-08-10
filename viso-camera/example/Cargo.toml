@@ -1,0 +1,18 @@
+[package]
+name = "viso-camera-example"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# A camera's live picture, mirrored when it faces the user, with buttons that
+# pause the capture — letting the camera go — and turn to another camera.
+[dependencies]
+viso = { path = "../../../viso/crates/viso" }
+viso-camera = { path = ".." }
+
+# An app of its own, outside the extensions' workspace.
+[workspace]
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

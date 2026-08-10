@@ -1,0 +1,89 @@
+[package]
+name = "viso-auth"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/viso-auth"
+readme = "README.md"
+description = "Biometric authentication for Viso apps on each platform's own service: Touch ID, Face ID, Optic ID, Windows Hello, BiometricPrompt, fprintd and WebAuthn"
+keywords = ["viso", "biometric", "authentication", "face-id", "fingerprint"]
+categories.workspace = true
+
+# Android: the Java half compiled into a dex the crate embeds.
+
+[build-dependencies]
+android-build.workspace = true
+
+[features]
+default = ["desktop"]
+# Linux and the BSDs: the fingerprint reader through fprintd on the system
+# bus. Off (an embedded build), biometrics report unsupported. No effect
+# elsewhere.
+desktop = ["dep:zbus", "dep:futures-lite", "dep:event-listener"]
+
+[dependencies]
+viso-common.workspace = true
+
+# LocalAuthentication.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+objc2.workspace = true
+block2.workspace = true
+objc2-foundation = { workspace = true, features = [
+    "NSBundle",
+    "NSDictionary",
+    "NSError",
+    "NSString",
+] }
+objc2-local-authentication = { workspace = true, features = [
+    "block2",
+    "LABiometryType",
+    "LAContext",
+    "LAError",
+] }
+
+# BiometricPrompt through the crate's Java, with the framework's Activity
+# from `viso-android-env`.
+[target.'cfg(target_os = "android")'.dependencies]
+jni-sys = "0.4"
+viso-android-env.workspace = true
+
+# `net.reactivated.Fprint` on the system bus.
+[target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))'.dependencies]
+zbus = { workspace = true, optional = true, features = ["async-io"] }
+futures-lite = { version = "2", optional = true }
+event-listener = { version = "5", optional = true }
+
+# Windows Hello's user consent verifier.
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-core.workspace = true
+windows-future.workspace = true
+windows = { workspace = true, features = [
+    "Foundation",
+    "Security_Credentials_UI",
+    "Win32_Devices_BiometricFramework",
+    "Win32_Foundation",
+    "Win32_System_Threading",
+    "Win32_System_WinRT",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+# WebAuthn's platform authenticator.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+wasm-bindgen = "0.2.128"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = [
+    "AbortController",
+    "AbortSignal",
+    "CredentialsContainer",
+    "Document",
+    "DomException",
+    "Location",
+    "Navigator",
+    "Storage",
+    "Window",
+] }

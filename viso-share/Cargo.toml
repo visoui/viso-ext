@@ -1,0 +1,89 @@
+[package]
+name = "viso-share"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/viso-share"
+readme = "README.md"
+description = "Rust abstractions for showing native system share sheets on multiple platforms"
+keywords = ["viso", "share", "sheet", "intent", "native"]
+categories.workspace = true
+
+## Note: ideally this would be only included when we're building for Android,
+## but Cargo doesn't support target-specific build scripts yet.
+## See: <https://github.com/rust-lang/cargo/issues/4932> and
+## <https://github.com/rust-lang/cargo/issues/14378#issuecomment-2278333431>.
+
+[build-dependencies]
+android-build.workspace = true
+
+[dependencies]
+cfg-if.workspace = true
+viso-common.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni.workspace = true
+viso-android-env.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
+
+[target.'cfg(any(target_os = "ios", target_os = "macos"))'.dependencies]
+dispatch2 = { workspace = true, features = ["objc2"] }
+objc2.workspace = true
+objc2-foundation = { workspace = true, features = [
+    "NSArray",
+    "NSEnumerator",
+    "NSObject",
+    "NSString",
+    "NSURL",
+] }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2-ui-kit = { workspace = true, features = [
+    "UIApplication",
+    "UIActivity",
+    "UIActivityViewController",
+    "UIPopoverPresentationController",
+    "UIPresentationController",
+    "UIResponder",
+    "UIView",
+    "UIViewController",
+    "UIWindow",
+    "block2",
+    "objc2-core-foundation",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { workspace = true, features = [
+    "NSApplication",
+    "NSResponder",
+    "NSSharingService",
+    "NSView",
+    "NSWindow",
+    "objc2-core-foundation",
+] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-collections = { workspace = true }
+windows-future = { workspace = true }
+windows = { workspace = true, features = [
+    # `std` brings the `std::error::Error` impl on `windows::core::Error`.
+    "std",
+    "ApplicationModel_DataTransfer",
+    "Foundation",
+    "Foundation_Collections",
+    "Storage",
+    "Storage_Streams",
+    "Win32_Foundation",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+wasm-bindgen = "0.2.128"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["Navigator", "ShareData", "Window"] }

@@ -1,0 +1,26 @@
+[package]
+name = "viso-xr-remote"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/viso-xr-remote"
+readme = "README.md"
+description = "Remote rendering to an XR headset: frames drawn on a desktop, coded and streamed, the headset's tracking sent back"
+keywords = ["viso", "xr", "openxr", "streaming", "remote"]
+categories.workspace = true
+
+# The headset's poses and input, and the pictures through the platform's
+# hardware coders.
+
+[dependencies]
+viso-xr = { path = "../../viso/extras/xr", version = "0.1.0" }
+viso-math = { path = "../../viso/crates/math", version = "0.1.0", features = ["std"] }
+viso-video = { path = "../viso-video", version = "0.1.0" }
+viso-render = { path = "../../viso/crates/render", version = "0.1.0" }
+
+# The headset's side shows the frames in an OpenXR session.
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+viso-gpu = { path = "../../viso/crates/gpu", version = "0.1.0" }

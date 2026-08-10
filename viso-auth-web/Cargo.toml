@@ -1,0 +1,47 @@
+[package]
+name = "viso-auth-web"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/viso-auth-web"
+readme = "README.md"
+description = "Rust abstractions for native OAuth and SSO web authentication sessions."
+keywords = ["viso", "authentication", "oauth", "sso", "web"]
+categories.workspace = true
+
+[dependencies]
+cfg-if.workspace = true
+log = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+block2.workspace = true
+dispatch2 = { workspace = true, features = ["objc2"] }
+objc2.workspace = true
+objc2-authentication-services = { workspace = true, features = [
+    "block2",
+    "ASFoundation",
+    "ASWebAuthenticationSession",
+] }
+objc2-foundation = { workspace = true, features = [
+    "alloc",
+    "NSArray",
+    "NSEnumerator",
+    "NSError",
+    "NSObject",
+    "NSString",
+    "NSURL",
+] }
+objc2-ui-kit = { workspace = true, features = [
+    "alloc",
+    "UIApplication",
+    "UIResponder",
+    "UIView",
+    "UIWindow",
+] }
+
+[features]
+default = []
+log = ["dep:log"]

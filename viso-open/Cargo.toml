@@ -1,0 +1,38 @@
+[package]
+name = "viso-open"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/viso-open"
+readme = "README.md"
+description = "Rust abstractions for opening URIs on multiple platforms"
+keywords = ["viso", "URI", "open", "URL", "intent"]
+categories.workspace = true
+
+[dependencies]
+cfg-if.workspace = true
+log = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni.workspace = true
+viso-android-env.workspace = true 
+
+[target.'cfg(target_os = "ios")'.dependencies]
+block2.workspace = true
+dispatch2 = { workspace = true, features = ["objc2"] }
+objc2.workspace = true
+objc2-foundation = { workspace = true, features = ["alloc", "NSDictionary", "NSObject", "NSString", "NSURL"] }
+objc2-ui-kit     = { workspace = true, features = ["alloc", "block2", "UIApplication", "UIResponder"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit    = { workspace = true, features = ["NSWorkspace"] }
+objc2-foundation = { workspace = true, features = ["NSString", "NSURL"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { workspace = true, features = [ "Foundation", "System" ] }
+
+[features]
+log = ["dep:log"]

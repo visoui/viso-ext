@@ -1,0 +1,19 @@
+[package]
+name = "viso-midi"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/viso-midi"
+readme = "README.md"
+description = "MIDI ports: list, open, receive and send, on the platform's own MIDI service"
+keywords = ["viso", "midi", "music", "coremidi", "native"]
+categories.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_Media", "Win32_Media_Audio", "Win32_Media_Multimedia"] }

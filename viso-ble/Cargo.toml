@@ -1,0 +1,95 @@
+[package]
+name = "viso-ble"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/viso-ble"
+readme = "README.md"
+description = "Rust abstractions for accessing native Bluetooth Low Energy (BLE/GATT) across platforms."
+keywords = ["viso", "bluetooth", "ble", "gatt"]
+categories.workspace = true
+
+## Note: ideally this would be only included when we're building for Android,
+## but Cargo doesn't support target-specific build scripts yet.
+## See: <https://github.com/rust-lang/cargo/issues/4932> and
+## <https://github.com/rust-lang/cargo/issues/14378#issuecomment-2278333431>.
+## We cannot simply use `cfg(target_os = "android")` here,
+## because the build script's notion of a "target" is that of the HOST system,
+## not the target. So if we were to use `cfg(target_os = "android")` here,
+## it would only take effect when building on an Android host itself, which never happens.
+
+[build-dependencies]
+android-build.workspace = true
+
+[dependencies]
+cfg-if.workspace = true
+viso-common.workspace = true
+uuid.workspace = true
+bitflags.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni.workspace = true
+viso-android-env.workspace = true
+
+## CoreBluetooth's `CBCentralManager` delivers through a run loop and must be
+## created/serviced on a thread with one; the backend spins a dedicated worker
+## thread owning its own `CFRunLoop` (mirroring the geolocator Core Location
+## backend).
+[target.'cfg(target_vendor = "apple")'.dependencies]
+objc2.workspace = true
+objc2-foundation = { workspace = true, features = [
+    "NSArray",
+    "NSData",
+    "NSDictionary",
+    "NSEnumerator",
+    "NSError",
+    "NSObject",
+    "NSString",
+    "NSUUID",
+    "NSValue",
+] }
+objc2-core-bluetooth = { workspace = true, features = [
+    "CBCentralManager",
+    "CBPeripheral",
+    "CBService",
+    "CBCharacteristic",
+    "CBDescriptor",
+    "CBAttribute",
+    "CBManager",
+    "CBPeer",
+    "CBAdvertisementData",
+    "CBError",
+    "CBUUID",
+] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "objc2",
+    "CFDate",
+    "CFRunLoop",
+] }
+
+## BlueZ is reached over the system D-Bus. `async-io` selects zbus's executor
+## backend; `blocking-api` gives us the synchronous proxy wrappers.
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { workspace = true, features = ["async-io", "blocking-api"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-future = { workspace = true }
+windows-collections = { workspace = true }
+windows = { workspace = true, features = [
+    "Devices_Bluetooth",
+    "Devices_Bluetooth_Advertisement",
+    "Devices_Bluetooth_GenericAttributeProfile",
+    "Devices_Enumeration",
+    "Devices_Radios",
+    "Foundation",
+    "Foundation_Collections",
+    "Storage_Streams",
+] }
+
+[[example]]
+name = "scan"
+path = "examples/scan.rs"

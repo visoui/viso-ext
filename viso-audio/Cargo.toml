@@ -1,0 +1,89 @@
+[package]
+name = "viso-audio"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/viso-audio"
+readme = "README.md"
+description = "Audio for Viso apps: the devices, realtime output and input streams over each platform's audio API"
+keywords = ["viso", "audio", "sound", "microphone", "native"]
+categories.workspace = true
+
+# Android: the Java half compiled into a dex the crate embeds.
+
+[build-dependencies]
+android-build.workspace = true
+
+[dependencies]
+viso-common.workspace = true
+
+# Ogg Vorbis where the platform has no decoder for it.
+[target.'cfg(any(target_vendor = "apple", target_os = "windows"))'.dependencies]
+lewton = { version = "0.10", default-features = false, features = ["ogg"] }
+
+# AudioUnit and the HAL are declared by hand; the capture permission and the
+# iOS session go through AVFoundation.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+objc2.workspace = true
+block2.workspace = true
+objc2-foundation = { workspace = true, features = ["NSString", "NSArray", "NSDictionary", "NSEnumerator", "NSError", "NSNotification", "NSOperation", "NSValue", "block2"] }
+objc2-av-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "block2",
+    "AVCaptureDevice",
+    "AVMediaFormat",
+] }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2-avf-audio = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "block2",
+    "AVAudioSession",
+    "AVAudioSessionRoute",
+    "AVAudioSessionTypes",
+] }
+
+# AAudio is opened at run time; the devices and the permission go through
+# the crate's Java, with the framework's context from `viso-android-env`.
+[target.'cfg(target_os = "android")'.dependencies]
+jni-sys = "0.4"
+viso-android-env.workspace = true
+libc.workspace = true
+
+# libpulse is opened at run time.
+[target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))'.dependencies]
+libc.workspace = true
+
+# WASAPI, the endpoint notifications and Media Foundation's decoders
+# through the windows crate; the microphone's privacy setting through
+# AppCapability.
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-core.workspace = true
+windows = { workspace = true, features = [
+    "std",
+    "Security_Authorization_AppCapabilityAccess",
+    "Win32_Foundation",
+    "Win32_Devices_FunctionDiscovery",
+    "Win32_Media_Audio",
+    "Win32_Media_MediaFoundation",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_PropertiesSystem",
+] }
+
+# Web Audio and `getUserMedia`, through the browser.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+wasm-bindgen = "0.2.128"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+
+[[test]]
+name = "audio"
+harness = false

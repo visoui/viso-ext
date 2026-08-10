@@ -1,0 +1,64 @@
+[package]
+name = "viso-push"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/viso-push"
+readme = "README.md"
+description = "Push notifications for Viso apps: the device's push token and the messages pushed to it, on APNs, FCM and Web Push"
+keywords = ["viso", "push", "apns", "fcm", "notifications"]
+categories.workspace = true
+
+[dependencies]
+viso-common.workspace = true
+
+# APNs, through the app delegate and the notification center's delegate.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+objc2 = { workspace = true, features = ["exception"] }
+block2.workspace = true
+dispatch2.workspace = true
+objc2-foundation = { workspace = true, features = [
+    "NSArray",
+    "NSBundle",
+    "NSData",
+    "NSDictionary",
+    "NSError",
+    "NSObject",
+    "NSString",
+] }
+objc2-user-notifications = { workspace = true, features = [
+    "block2",
+    "UNNotification",
+    "UNNotificationContent",
+    "UNNotificationRequest",
+    "UNNotificationResponse",
+    "UNNotificationTrigger",
+    "UNUserNotificationCenter",
+] }
+
+# FCM through Google Play services, by the crate's Java, which the app's APK
+# carries; reached through the framework's context from `viso-android-env`.
+[target.'cfg(target_os = "android")'.dependencies]
+jni-sys = "0.4"
+viso-android-env.workspace = true
+
+# The Push API, through the page's service worker.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+wasm-bindgen = "0.2.128"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = [
+    "EventTarget",
+    "MessageEvent",
+    "Navigator",
+    "PushManager",
+    "PushSubscriptionOptions",
+    "PushSubscription",
+    "ServiceWorker",
+    "ServiceWorkerContainer",
+    "ServiceWorkerRegistration",
+    "Window",
+] }

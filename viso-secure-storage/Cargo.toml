@@ -1,0 +1,63 @@
+[package]
+name = "viso-secure-storage"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/viso-secure-storage"
+readme = "README.md"
+description = "Small secrets (tokens, passwords, keys) in each OS's credential store, scoped to the app"
+keywords = ["viso", "keychain", "credentials", "secret", "keystore"]
+categories.workspace = true
+
+# Android: the Java half compiled into a dex the crate embeds. Cargo has no
+# target-specific build scripts, so the script runs everywhere and does
+# nothing off Android.
+
+[build-dependencies]
+android-build.workspace = true
+
+[features]
+default = ["desktop"]
+# Linux and the BSDs: the Secret Service on the session bus. Off (an
+# embedded build, which has no session bus), the store reports
+# unsupported. No effect elsewhere.
+desktop = ["dep:serde", "dep:zbus"]
+
+[dependencies]
+viso-common.workspace = true
+
+# macOS and iOS: the Keychain.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "CFData",
+    "CFDictionary",
+    "CFNumber",
+    "CFString",
+] }
+objc2-security = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "SecBase",
+    "SecItem",
+] }
+
+# Windows: the Credential Manager.
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { workspace = true, features = [
+    "std",
+    "Win32_Foundation",
+    "Win32_Security_Credentials",
+] }
+
+# Linux and the BSDs (`desktop`): the Secret Service.
+[target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))'.dependencies]
+serde = { version = "1", optional = true }
+zbus = { workspace = true, optional = true, features = ["blocking-api", "async-io"] }
+
+# Android: the keystore, through the crate's Java.
+[target.'cfg(target_os = "android")'.dependencies]
+jni-sys = "0.4"
+viso-android-env.workspace = true

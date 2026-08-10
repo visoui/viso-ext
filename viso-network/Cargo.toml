@@ -1,0 +1,81 @@
+[package]
+name = "viso-network"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/viso-network"
+readme = "README.md"
+description = "Rust abstractions for reading the connected Wi-Fi network's name, addresses, and gateway across platforms"
+keywords = ["viso", "network", "wifi", "ssid", "native"]
+categories.workspace = true
+
+## Note: ideally this would be only included when we're building for Android,
+## but Cargo doesn't support target-specific build scripts yet.
+## See: <https://github.com/rust-lang/cargo/issues/4932> and
+## <https://github.com/rust-lang/cargo/issues/14378#issuecomment-2278333431>.
+## We cannot simply use `cfg(target_os = "android")` here,
+## because the build script's notion of a "target" is that of the HOST system,
+## not the target. So if we were to use `cfg(target_os = "android")` here,
+## it would only take effect when building on an Android host itself, which never happens.
+
+[build-dependencies]
+android-build.workspace = true
+
+[dependencies]
+cfg-if.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+# Pinned to match `viso-android-env`'s jni, so the `Env` handed to our
+# `with_activity` closure is the same type we call methods on.
+jni.workspace = true
+viso-android-env.workspace = true
+
+## Apple (iOS + macOS) share the `getifaddrs`/routing-socket address reads via
+## `libc`; SSID/BSSID differ per-OS (see the per-OS sections below).
+[target.'cfg(target_vendor = "apple")'.dependencies]
+libc.workspace = true
+
+## macOS reads SSID/BSSID through CoreWLAN's `CWWiFiClient`.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { workspace = true }
+objc2-core-wlan = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "CWWiFiClient",
+    "CWInterface",
+] }
+
+## iOS reads SSID/BSSID through the (synchronous) CaptiveNetwork API
+## `CNCopyCurrentNetworkInfo`. This requires the app to carry the
+## `com.apple.developer.networking.HotspotConfiguration` entitlement (or
+## Access-WiFi-Information) and, on iOS 13+, an active location authorization.
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2 = { workspace = true }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "CFString",
+    "CFArray",
+    "CFDictionary",
+] }
+objc2-system-configuration = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "CaptiveNetwork",
+] }
+
+## Linux talks to NetworkManager over the system D-Bus. `async-io` selects
+## zbus's executor backend; `blocking-api` gives the synchronous proxy wrappers.
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { workspace = true, features = ["async-io", "blocking-api"] }
+
+## Windows reads the current Wi-Fi association via wlanapi and the matching
+## adapter addresses via iphlpapi.
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_WiFi",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+] }

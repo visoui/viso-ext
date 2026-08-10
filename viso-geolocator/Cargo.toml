@@ -1,0 +1,91 @@
+[package]
+name = "viso-geolocator"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/viso-geolocator"
+readme = "README.md"
+description = "The device's location for Viso apps on each platform's own service: one fix, a watch that follows the device, and the user's leave"
+keywords = ["viso", "location", "geolocation", "gps", "permission"]
+categories.workspace = true
+
+# Android: the Java half compiled into a dex the crate embeds.
+
+[build-dependencies]
+android-build.workspace = true
+
+[dependencies]
+viso-common.workspace = true
+
+# CLLocationManager on a thread of the crate's, which runs its own run loop.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+objc2.workspace = true
+objc2-foundation = { workspace = true, features = [
+    "NSArray",
+    "NSBundle",
+    "NSDate",
+    "NSDictionary",
+    "NSEnumerator",
+    "NSError",
+    "NSObject",
+    "NSString",
+    "NSURL",
+] }
+objc2-core-location = { workspace = true, features = [
+    "CLError",
+    "CLLocation",
+    "CLLocationManager",
+    "CLLocationManagerDelegate",
+] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "CFDate",
+    "CFRunLoop",
+] }
+
+# The location privacy pane, opened through NSWorkspace.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { workspace = true, features = ["NSWorkspace"] }
+
+# The app's settings, opened through UIApplication on the main queue.
+[target.'cfg(target_os = "ios")'.dependencies]
+dispatch2 = { workspace = true }
+objc2-ui-kit = { workspace = true, features = ["block2", "UIApplication", "UIResponder"] }
+
+# LocationManager through the crate's Java, with the framework's Activity
+# from `viso-android-env`.
+[target.'cfg(target_os = "android")'.dependencies]
+jni-sys = "0.4"
+viso-android-env.workspace = true
+
+# GeoClue2 on the system bus.
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { workspace = true, features = ["async-io"] }
+futures-core = "0.3"
+
+# Windows.Devices.Geolocation, and the location privacy setting through
+# AppCapability.
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-core.workspace = true
+windows-future.workspace = true
+windows = { workspace = true, features = [
+    "Devices_Geolocation",
+    "Foundation",
+    "Security_Authorization_AppCapabilityAccess",
+    "Win32_Foundation",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+# navigator.geolocation and the Permissions API.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+wasm-bindgen = "0.2.128"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+
+[[example]]
+name = "navigation"
+path = "examples/navigation.rs"

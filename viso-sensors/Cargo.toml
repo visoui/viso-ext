@@ -1,0 +1,71 @@
+[package]
+name = "viso-sensors"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/viso-sensors"
+readme = "README.md"
+description = "Rust abstractions for accessing native motion sensors (accelerometer, gyroscope, magnetometer, barometer) and the ambient light sensor across platforms."
+keywords = ["viso", "sensors", "accelerometer", "gyroscope", "light"]
+categories.workspace = true
+
+## Note: ideally this would be only included when we're building for Android,
+## but Cargo doesn't support target-specific build scripts yet.
+## See: <https://github.com/rust-lang/cargo/issues/4932> and
+## <https://github.com/rust-lang/cargo/issues/14378#issuecomment-2278333431>.
+## We cannot simply use `cfg(target_os = "android")` here,
+## because the build script's notion of a "target" is that of the HOST system,
+## not the target. So if we were to use `cfg(target_os = "android")` here,
+## it would only take effect when building on an Android host itself, which never happens.
+
+[build-dependencies]
+android-build.workspace = true
+
+[dependencies]
+cfg-if.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni.workspace = true
+viso-android-env.workspace = true
+
+## CoreMotion delivers samples to an `NSOperationQueue` we supply, so — unlike
+## CoreBluetooth — no dedicated run-loop thread is needed. `CMMotionManager`
+## drives the accelerometer / gyroscope / magnetometer / device-motion streams
+## and `CMAltimeter` drives the barometer.
+[target.'cfg(target_os = "ios")'.dependencies]
+block2.workspace = true
+objc2.workspace = true
+objc2-foundation = { workspace = true, features = [
+    "NSObject",
+    "NSOperation",
+    "NSValue",
+    "NSDate",
+    "NSProcessInfo",
+    "NSError",
+] }
+objc2-core-motion = { workspace = true, features = [
+    "block2",
+    "CMLogItem",
+    "CMAccelerometer",
+    "CMGyro",
+    "CMMagnetometer",
+    "CMDeviceMotion",
+    "CMMotionManager",
+    "CMAltimeter",
+    "CMAltitude",
+] }
+
+## The ambient light sensor: WinRT's `LightSensor`.
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { workspace = true, features = ["std", "Devices_Sensors", "Foundation"] }
+
+## The ambient light sensor: `iio-sensor-proxy` on the system bus.
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { workspace = true, features = ["async-io", "blocking-api"] }
+
+[[example]]
+name = "sensors"
+path = "examples/sensors.rs"

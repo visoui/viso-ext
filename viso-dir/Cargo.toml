@@ -1,0 +1,29 @@
+[package]
+name = "viso-dir"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/viso-dir"
+readme = "README.md"
+description = "Standard directories on every platform: config, cache, data, documents, downloads… through XDG on Linux, Known Folders on Windows, the standard directories on macOS and iOS, and the app's own on Android"
+keywords = ["viso", "xdg", "basedir", "path", "folder"]
+categories.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+viso-android-env.workspace = true
+jni.workspace = true
+
+[target.'cfg(all(unix, not(any(target_os = "ios", target_os = "android"))))'.dependencies]
+libc.workspace = true
+
+[target."cfg(windows)".dependencies.windows-sys]
+version = "0.61.2"
+features = [
+    "Win32_UI_Shell",
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_System_Com",
+]
