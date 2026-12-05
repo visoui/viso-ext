@@ -15,7 +15,7 @@ categories.workspace = true
 # The picture vocabulary (`Nv12`, `Transfer`) and its RGBA conversion.
 
 [dependencies]
-viso-media = { path = "../../viso/crates/media", version = "0.1.0" }
+viso-media.workspace = true
 
 # AVAssetReader over a VideoToolbox decoder: Y′CbCr pixel buffers, read in
 # place.

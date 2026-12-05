@@ -137,6 +137,11 @@ each plugin's Java half with the JDK's `javac` and the SDK's `d8`, so it
 needs `ANDROID_HOME` (or `ANDROID_SDK_ROOT`) pointing at an SDK with a
 platform and build tools; `viso` sets this up for the apps it builds.
 
+`viso-camera`, `viso-video` and `viso-xr-remote` build on Viso's own crates
+(`viso-media`, `viso-xr`, `viso-render`, …). In this workspace they come
+from a [Viso](https://github.com/visoui/viso) checkout beside it
+(`../viso`); a published crate depends on their crates.io versions instead.
+
 ## License
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or

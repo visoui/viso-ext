@@ -16,11 +16,11 @@ categories.workspace = true
 # hardware coders.
 
 [dependencies]
-viso-xr = { path = "../../viso/extras/xr", version = "0.1.0" }
-viso-math = { path = "../../viso/crates/math", version = "0.1.0", features = ["std"] }
+viso-xr.workspace = true
+viso-math = { workspace = true, features = ["std"] }
 viso-video = { path = "../viso-video", version = "0.1.0" }
-viso-render = { path = "../../viso/crates/render", version = "0.1.0" }
+viso-render.workspace = true
 
 # The headset's side shows the frames in an OpenXR session.
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
-viso-gpu = { path = "../../viso/crates/gpu", version = "0.1.0" }
+viso-gpu.workspace = true

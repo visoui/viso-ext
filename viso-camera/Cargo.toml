@@ -19,7 +19,7 @@ android-build.workspace = true
 
 # The camera protocol and the live-picture hooks this crate answers through.
 [dependencies]
-viso-media = { path = "../../viso/crates/media", version = "0.1.0" }
+viso-media.workspace = true
 viso-common.workspace = true
 
 # Camera2 through JNI by hand; the VM and the framework's context from
