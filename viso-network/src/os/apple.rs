@@ -170,6 +170,32 @@ fn strip_zone(addr: String) -> String {
     }
 }
 
+/// `RTF_GATEWAY` of `<net/route.h>`: the route goes through a gateway.
+const RTF_GATEWAY: c_int = 0x2;
+
+/// `struct rt_msghdr` of XNU's `<net/route.h>`, the header of each message in
+/// a routing-table dump. The iOS SDK leaves that header out, so libc declares
+/// it for macOS only; the kernel lays it out the same on both.
+#[repr(C)]
+#[allow(dead_code)]
+struct RtMsghdr {
+    rtm_msglen: u16,
+    rtm_version: u8,
+    rtm_type: u8,
+    rtm_index: u16,
+    rtm_flags: c_int,
+    rtm_addrs: c_int,
+    rtm_pid: libc::pid_t,
+    rtm_seq: c_int,
+    rtm_errno: c_int,
+    rtm_use: c_int,
+    rtm_inits: u32,
+    /// `struct rt_metrics`: fourteen 32-bit fields.
+    rtm_rmx: [u32; 14],
+}
+
+const _: () = assert!(std::mem::size_of::<RtMsghdr>() == 92);
+
 /// The default IPv4 gateway, read from the kernel routing table.
 ///
 /// A port of the reference's macOS `getDefaultGateway` (and the iOS
@@ -184,7 +210,7 @@ pub(crate) fn wifi_gateway_ip() -> Result<Option<String>> {
         0,
         libc::AF_INET,
         libc::NET_RT_FLAGS,
-        libc::RTF_GATEWAY,
+        RTF_GATEWAY,
     ];
 
     // First call: ask for the required buffer size.
@@ -231,13 +257,13 @@ pub(crate) fn wifi_gateway_ip() -> Result<Option<String>> {
 /// Parses a routing-table dump (a sequence of `rt_msghdr` + trailing sockaddrs)
 /// and returns the gateway of the default IPv4 route, if any.
 fn parse_default_gateway(buf: &[u8]) -> Option<String> {
-    let hdr_size = std::mem::size_of::<libc::rt_msghdr>();
+    let hdr_size = std::mem::size_of::<RtMsghdr>();
     let mut offset = 0usize;
 
     while offset + hdr_size <= buf.len() {
         // SAFETY: we've checked there are at least `hdr_size` bytes remaining;
-        // `rt_msghdr` is `repr(C)` and the kernel laid it out here.
-        let rtm = unsafe { &*(buf.as_ptr().add(offset) as *const libc::rt_msghdr) };
+        // `RtMsghdr` is `repr(C)` and the kernel laid it out here.
+        let rtm = unsafe { &*(buf.as_ptr().add(offset) as *const RtMsghdr) };
         let msglen = rtm.rtm_msglen as usize;
         if msglen == 0 || offset + msglen > buf.len() {
             break;

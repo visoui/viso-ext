@@ -47,8 +47,8 @@ repository = "https://github.com/visoui/viso-ext"
 
 
 [workspace.dependencies]
-cfg-if = "1.0.4"
-log = "0.4.33"
+cfg-if = "1.0.5"
+log = "0.4.35"
 viso-common = { version = "0.1.0", path = "viso-common" }
 # Viso's own crates, from a checkout beside this one; `cargo publish` keeps
 # only the version.
@@ -57,7 +57,7 @@ viso-math = { version = "0.1.0", path = "../viso/crates/math" }
 viso-media = { version = "0.1.0", path = "../viso/crates/media" }
 viso-render = { version = "0.1.0", path = "../viso/crates/render" }
 viso-xr = { version = "0.1.0", path = "../viso/extras/xr" }
-uuid = "1.24.0"
+uuid = "1.29"
 bitflags = "2.13"
 
 ## Android-specific dependencies used in multiple crates in the workspace.
@@ -67,7 +67,7 @@ viso-android-env = { path = "viso-android-env", version = "0.1.0" }
 # Apple (macOS/iOS/tvOS)
 block2 = "0.6.2"
 dispatch2 = { version = "0.3.1", default-features = false, features = ["std"] }
-objc2 = "0.6.4"
+objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [ "std", ] }
 objc2-authentication-services = { version = "0.3.2", default-features = false, features = ["std",] }
 objc2-core-bluetooth = { version = "0.3.2", default-features = false, features = [ "std", ] }
@@ -86,7 +86,7 @@ android-build = "0.1.4"
 
 # Linux
 zbus = { version = "5.19", default-features = false }
-libc = "0.2.189"
+libc = "0.2.191"
 
 # Windows
 windows-core = { version = "0.62.2", default-features = false }
