@@ -37,6 +37,7 @@ mod error;
 mod media;
 mod peer;
 mod stats;
+mod video;
 
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 mod native;
@@ -54,6 +55,9 @@ pub use error::{Error, Result};
 pub use media::{AudioSource, AudioStats, LocalAudio, RemoteAudio};
 pub use peer::{Event, Peer, State};
 pub use stats::{CandidateKind, Path, Quality, Stats};
+#[cfg(feature = "view")]
+pub use video::Showing;
+pub use video::{LocalVideo, Matrix, Pixels, RemoteVideo, VideoFrame, VideoInput, VideoStats};
 
 /// What the crate's tests change in it.
 #[doc(hidden)]

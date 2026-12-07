@@ -5,6 +5,7 @@ use std::task::{Context, Poll};
 
 use crate::{
     AudioSource, AudioStats, Config, Delivery, Error, Event, Message, Result, State, Stats,
+    VideoFrame, VideoInput, VideoStats,
 };
 
 pub(crate) enum Peer {}
@@ -39,6 +40,10 @@ impl Peer {
     }
 
     pub(crate) fn add_audio(&self, _source: AudioSource) -> Result<LocalAudio> {
+        match *self {}
+    }
+
+    pub(crate) fn add_video(&self, _input: VideoInput) -> Result<LocalVideo> {
         match *self {}
     }
 
@@ -138,6 +143,49 @@ impl RemoteAudio {
     }
 
     pub(crate) fn stats(&self) -> AudioStats {
+        match *self {}
+    }
+}
+
+#[derive(Clone)]
+pub(crate) enum LocalVideo {}
+
+impl LocalVideo {
+    pub(crate) fn push(&self, _frame: VideoFrame<'_>) {
+        match *self {}
+    }
+
+    pub(crate) fn set_muted(&self, _muted: bool) {
+        match *self {}
+    }
+
+    pub(crate) fn is_muted(&self) -> bool {
+        match *self {}
+    }
+
+    pub(crate) fn stats(&self) -> VideoStats {
+        match *self {}
+    }
+}
+
+#[derive(Clone)]
+pub(crate) enum RemoteVideo {}
+
+impl RemoteVideo {
+    pub(crate) fn frame(&self, _show: impl FnOnce(VideoFrame<'_>)) -> bool {
+        match *self {}
+    }
+
+    pub(crate) fn size(&self) -> Option<(u32, u32)> {
+        match *self {}
+    }
+
+    pub(crate) fn stats(&self) -> VideoStats {
+        match *self {}
+    }
+
+    #[cfg(feature = "view")]
+    pub(crate) fn live(&self) -> Result<Box<dyn viso_media::LiveSource>, viso_media::VideoError> {
         match *self {}
     }
 }

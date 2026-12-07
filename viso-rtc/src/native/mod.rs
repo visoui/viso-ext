@@ -13,6 +13,7 @@ mod relay;
 mod report;
 mod servers;
 mod stun;
+mod video;
 
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, SocketAddr};
@@ -23,12 +24,13 @@ use std::time::{Duration, Instant};
 use str0m::change::{SdpAnswer, SdpOffer, SdpPendingOffer};
 use str0m::channel::{ChannelConfig, ChannelId, Reliability};
 use str0m::format::CodecConfig;
+use str0m::media::MediaKind;
 use str0m::rtp::Extension;
 use str0m::{Candidate, Event as RtcEvent, IceConnectionState, Input, Output, Rtc};
 
 use crate::{
     AudioSource, Config, DataChannel, Delivery, Error, Event, IcePolicy, Message, Quality, Result,
-    State, Stats,
+    State, Stats, VideoInput,
 };
 use candidates::Binding;
 use media::{Audio, Release};
@@ -36,6 +38,8 @@ pub(crate) use media::{LocalAudio, RemoteAudio};
 use relay::Relay;
 use report::Reports;
 use servers::Server;
+use video::{Lip, Video};
+pub(crate) use video::{LocalVideo, RemoteVideo};
 
 /// How long a closed call keeps trying to tell the other side, where the
 /// stack cannot close it yet.
@@ -136,6 +140,11 @@ struct Inner {
     audio: Vec<Audio>,
     /// What is let go of once the lock is.
     released: Vec<Release>,
+    /// The call's video sections, what puts their pictures in step with
+    /// the sound, and the path's estimate they share.
+    video: Vec<Video>,
+    lip: Lip,
+    estimate: str0m::bwe::Bitrate,
     /// What the stack reported of the call.
     reports: Reports,
     next_key: u64,
@@ -148,6 +157,7 @@ enum Told {
     State(State),
     Channel(u64),
     Audio(u64),
+    Video(u64),
     Quality(Quality),
     NegotiationNeeded,
 }
@@ -401,9 +411,20 @@ impl Inner {
                 }
             }
             RtcEvent::ChannelBufferedAmountLow(_) => self.retry_writers(),
-            RtcEvent::MediaAdded(added) => self.media_added(added),
-            RtcEvent::MediaData(data) => self.media_data(data),
+            RtcEvent::MediaAdded(added) => match added.kind {
+                MediaKind::Audio => self.media_added(added),
+                MediaKind::Video => self.video_added(added),
+            },
+            RtcEvent::MediaData(data) => {
+                if self.is_video(data.mid) {
+                    self.video_data(data);
+                } else {
+                    self.media_data(data);
+                }
+            }
             RtcEvent::MediaChanged(changed) => self.media_changed(changed),
+            RtcEvent::KeyframeRequest(request) => self.keyframe_asked(request),
+            RtcEvent::EgressBitrateEstimate(kind) => self.estimated(kind),
             RtcEvent::MediaEgressStats(stats) => self.media_egress(stats),
             RtcEvent::MediaIngressStats(stats) => self.media_ingress(stats),
             RtcEvent::PeerStats(stats) => self.peer_stats(stats),
@@ -485,6 +506,7 @@ impl Inner {
                 chan.end(&mut self.wake);
             }
             self.end_audio();
+            self.end_video();
         }
     }
 
@@ -579,6 +601,7 @@ impl Inner {
     fn withdraw_offer(&mut self) {
         self.offered = None;
         self.audio_withdrawn();
+        self.video_withdrawn();
         for chan in self.channels.values_mut() {
             if chan.offered {
                 if let Some(id) = chan.id.take() {
@@ -616,19 +639,25 @@ impl Peer {
         let net = net::net()?;
         // Audio is handed on as it comes, the call's jitter buffer putting
         // it in order.
-        // Opus alone, its sender told of loss by the other side's reports:
-        // no per-packet feedback, which a voice call would pay a third more
-        // for, nor the header extensions that ask for it.
-        let mut opus = CodecConfig::empty();
-        opus.enable_opus(true, false);
-        let params = opus.params().iter().cloned().map(|mut params| {
-            params.set_fb_transport_cc(false);
+        // Opus, its sender told of loss by the other side's reports: no
+        // per-packet feedback, which a voice call would pay a third more
+        // for. Pictures go as H.264, their feedback per packet steering
+        // the path's estimate, a call with them paying it.
+        let mut codecs = CodecConfig::empty();
+        codecs.enable_opus(true, false);
+        codecs.enable_h264(true);
+        let params = codecs.params().iter().cloned().map(|mut params| {
+            if params.spec().codec == str0m::format::Codec::Opus {
+                params.set_fb_transport_cc(false);
+            }
             params
         });
         let mut builder = Rtc::builder()
             .clear_extension_map()
             .set_extension(1, Extension::AudioLevel)
+            .set_extension(3, Extension::TransportSequenceNumber)
             .set_extension(4, Extension::RtpMid)
+            .enable_bwe(Some(video::FIRST_ESTIMATE))
             .set_sctp_max_buffered_amount(BUFFERED)
             .set_reordering_size_audio(0)
             // The other side's reports of loss each second, for the
@@ -708,6 +737,9 @@ impl Peer {
                 ids: HashMap::new(),
                 audio: Vec::new(),
                 released: Vec::new(),
+                video: Vec::new(),
+                lip: Lip::new(now),
+                estimate: video::FIRST_ESTIMATE,
                 reports: Reports::new(config.audio_bitrate),
                 next_key: 0,
             }),
@@ -747,6 +779,7 @@ impl Peer {
                 ids,
                 restart,
                 audio,
+                video,
                 ..
             } = &mut *inner;
             let mut api = rtc.sdp_api();
@@ -766,6 +799,7 @@ impl Peer {
                 ids.insert(id, *key);
             }
             media::offer(audio, &mut api);
+            video::offer(video, &mut api);
             match api.apply() {
                 Some((offer, pending)) => {
                     inner.offered = Some(pending);
@@ -828,6 +862,7 @@ impl Peer {
                 chan.offered = false;
             }
             inner.audio_answered();
+            inner.video_answered();
             inner.negotiated = true;
             inner.carries |= carries_channels(answer);
             inner.remotes_in(answer, Instant::now());
@@ -892,6 +927,10 @@ impl Peer {
         LocalAudio::add(&self.shared, source)
     }
 
+    pub(crate) fn add_video(&self, input: VideoInput) -> Result<LocalVideo> {
+        LocalVideo::add(&self.shared, input)
+    }
+
     pub(crate) fn poll_event(&self, cx: &mut Context<'_>) -> Poll<Option<Event>> {
         let mut inner = self.shared.lock();
         let Some(told) = inner.events.pop_front() else {
@@ -921,6 +960,13 @@ impl Peer {
                 }
                 Event::Audio(crate::RemoteAudio { audio })
             }
+            Told::Video(key) => match inner.remote_video(key) {
+                Some(video) => Event::Video(crate::RemoteVideo { video }),
+                None => {
+                    drop(inner);
+                    return self.poll_event(cx);
+                }
+            },
             Told::Quality(quality) => Event::Quality(quality),
             Told::NegotiationNeeded => Event::NegotiationNeeded,
         };

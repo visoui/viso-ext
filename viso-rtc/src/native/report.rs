@@ -185,6 +185,8 @@ impl Inner {
         }
         self.reports.stats.path = path;
         self.judge();
+        // Tracks of pictures begun or stopped since are counted again.
+        self.allocate(None);
     }
 
     /// The path between `local` and `remote`, its ends' kinds as the two
@@ -223,10 +225,11 @@ impl Inner {
             .unwrap_or(0.0)
             .max(stats.received_loss.unwrap_or(0.0));
         self.reports.loss += (loss - self.reports.loss) * 0.5;
-        let quality = if self.state == State::Connected {
-            quality_of(self.reports.loss, stats.rtt)
-        } else {
-            Quality::Bad
+        let quality = match self.state {
+            State::Connected => quality_of(self.reports.loss, stats.rtt),
+            // A call not through yet has nothing to judge.
+            State::New | State::Connecting => return,
+            _ => Quality::Bad,
         };
         if quality == self.reports.stats.quality {
             self.reports.coming = None;

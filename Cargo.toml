@@ -52,6 +52,9 @@ cfg-if = "1.0.5"
 log = "0.4.35"
 viso-common = { version = "0.1.0", path = "viso-common" }
 viso-audio = { version = "0.1.0", path = "viso-audio" }
+viso-video = { version = "0.1.0", path = "viso-video" }
+viso-camera = { version = "0.1.0", path = "viso-camera" }
+viso-screen-capture = { version = "0.1.0", path = "viso-screen-capture" }
 # Viso's own crates, from a checkout beside this one; `cargo publish` keeps
 # only the version.
 viso-gpu = { version = "0.1.0", path = "../viso/crates/gpu" }

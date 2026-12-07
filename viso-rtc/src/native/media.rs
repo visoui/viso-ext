@@ -38,6 +38,9 @@ pub(super) struct Audio {
     remote: Option<Arc<TrackShared>>,
 }
 
+/// How long a frame of sound lasts.
+const FRAME_TIME: Duration = Duration::from_millis(20);
+
 /// What is let go of once the call's lock is: the device's side of a
 /// track, which takes locks of its own.
 pub(super) enum Release {
@@ -113,6 +116,7 @@ impl Inner {
                 }
             }
         }
+        self.video_codecs(&mut codecs);
         codecs
     }
 
@@ -120,9 +124,6 @@ impl Inner {
     /// side's waiting tracks goes on it, and what the other side sends
     /// on it is a track the app is told of.
     pub(super) fn media_added(&mut self, added: MediaAdded) {
-        if added.kind != MediaKind::Audio {
-            return;
-        }
         let at =
             match self.audio.iter().position(|a| a.mid == Some(added.mid)) {
                 Some(at) => at,
@@ -174,20 +175,24 @@ impl Inner {
     pub(super) fn media_changed(&mut self, changed: MediaChanged) {
         if let Some(at) = self.audio.iter().position(|a| a.mid == Some(changed.mid)) {
             self.negotiated_audio(at, changed.direction);
+        } else if let Some(at) = self.video.iter().position(|v| v.mid == Some(changed.mid)) {
+            self.negotiated_video(at, changed.direction);
         }
     }
 
-    /// A packet came on an audio section.
+    /// A packet came on an audio section: its player takes it, and the
+    /// pictures are put in step with when it plays.
     pub(super) fn media_data(&mut self, data: MediaData) {
-        let Some(feed) = self
-            .audio
-            .iter_mut()
-            .find(|a| a.mid == Some(data.mid))
-            .and_then(|a| a.feed.as_mut())
-        else {
+        let Some(audio) = self.audio.iter_mut().find(|a| a.mid == Some(data.mid)) else {
+            return;
+        };
+        let Some(feed) = audio.feed.as_mut() else {
             return;
         };
         feed.deliver(data.time.numer() as u32, data.network_time, &data.data);
+        let held = audio.remote.as_ref().map_or(0.0, |r| r.delay.get());
+        let delay = Duration::from_secs_f32(held.max(0.0) / 1000.0);
+        self.lip.heard(&data, delay);
     }
 
     /// The other side reported how much of a section's packets it lost:
@@ -230,7 +235,11 @@ impl Inner {
             return;
         };
         let time = MediaTime::new(ts, Frequency::FORTY_EIGHT_KHZ);
-        if let Err(error) = writer.write(pt, Instant::now(), time, bytes.to_vec()) {
+        // The frame's first sample was taken a frame ago, for the other
+        // side to put pictures in step with it.
+        let now = Instant::now();
+        let taken = now.checked_sub(FRAME_TIME).unwrap_or(now);
+        if let Err(error) = writer.write(pt, taken, time, bytes.to_vec()) {
             log::debug!("viso-rtc: an audio frame was refused: {error}");
         }
     }

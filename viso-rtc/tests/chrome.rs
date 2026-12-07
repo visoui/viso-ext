@@ -17,7 +17,8 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
 use viso_rtc::{
-    AudioSource, DataChannel, Delivery, Event, LocalAudio, Message, Peer, RemoteAudio, State,
+    AudioSource, DataChannel, Delivery, Event, LocalAudio, LocalVideo, Matrix, Message, Peer,
+    Pixels, RemoteAudio, RemoteVideo, State, VideoFrame, VideoInput,
 };
 
 const PAGE: &str = r#"<!doctype html><meta charset="utf-8"><script>
@@ -40,9 +41,33 @@ const speak = async () => {
   tone.start();
   pc.addTrack(out.stream.getAudioTracks()[0], out.stream);
 };
+// With `video`, the page sends its fake camera and tells what it decodes.
+let filmed = false;
+const film = async () => {
+  filmed = true;
+  const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 360 } });
+  pc.addTrack(stream.getVideoTracks()[0], stream);
+};
 pc.ontrack = (e) => {
   send("track", e.track.kind);
   const stream = new MediaStream([e.track]);
+  if (e.track.kind === "video") {
+    const element = document.createElement("video");
+    element.muted = true;
+    element.srcObject = stream;
+    document.body.append(element);
+    element.play().catch((err) => send("error", "play: " + err));
+    setInterval(async () => {
+      const stats = await pc.getStats();
+      stats.forEach((s) => {
+        if (s.type === "inbound-rtp" && s.kind === "video") {
+          const codec = stats.get(s.codecId)?.mimeType ?? "";
+          send("decoded", `${s.framesDecoded ?? 0} ${s.frameWidth ?? 0}x${s.frameHeight ?? 0} ${codec} ${s.pliCount ?? 0}`);
+        }
+      });
+    }, 250);
+    return;
+  }
   const element = new Audio();
   element.srcObject = stream;
   element.play().catch((err) => send("error", "play: " + err));
@@ -75,6 +100,7 @@ pc.onconnectionstatechange = () => send("state", pc.connectionState);
 window.onerror = (m) => send("error", String(m));
 (async () => {
   if (params.has("voice") && mode === "offer") await speak();
+  if (params.has("video") && mode === "offer") await film();
   if (mode === "offer") {
     echo(pc.createDataChannel("page"));
     await pc.setLocalDescription(await pc.createOffer());
@@ -89,6 +115,7 @@ window.onerror = (m) => send("error", String(m));
       if (kind === "offer") {
         await pc.setRemoteDescription({ type: "offer", sdp: body });
         if (params.has("voice") && !spoke) await speak();
+        if (params.has("video") && !filmed) await film();
         await pc.setLocalDescription(await pc.createAnswer());
         send("answer", pc.localDescription.sdp);
       } else if (kind === "answer") {
@@ -223,6 +250,9 @@ impl Chrome {
                 // Its sound starting by itself, and silent.
                 "--autoplay-policy=no-user-gesture-required",
                 "--mute-audio",
+                // A camera of its own, there without asking.
+                "--use-fake-device-for-media-stream",
+                "--use-fake-ui-for-media-stream",
             ])
             .arg(format!("--user-data-dir={}", profile.display()))
             .arg(url)
@@ -273,12 +303,13 @@ struct Session {
 
 impl Session {
     fn open(page_offers: bool) -> Option<Session> {
-        Session::open_with(page_offers, false)
+        Session::open_with(page_offers, "")
     }
 
     /// A call with a page that sends its voice and tells what it hears,
-    /// where `voice`.
-    fn open_with(page_offers: bool, voice: bool) -> Option<Session> {
+    /// with `&voice` among `options`, and its camera and what it decodes,
+    /// with `&video`.
+    fn open_with(page_offers: bool, options: &str) -> Option<Session> {
         let Some(binary) = Chrome::find() else {
             eprintln!("no Chrome here: passed over");
             return None;
@@ -295,10 +326,9 @@ impl Session {
             }
         });
         let mode = if page_offers { "offer" } else { "answer" };
-        let voice = if voice { "&voice" } else { "" };
         let chrome = Chrome::open(
             &binary,
-            &format!("http://127.0.0.1:{}/?mode={mode}{voice}", server.port),
+            &format!("http://127.0.0.1:{}/?mode={mode}{options}", server.port),
         );
         Some(Session {
             peer,
@@ -557,7 +587,7 @@ fn voices(session: &Session, ours: LocalAudio) {
 
 #[test]
 fn a_page_answers_with_its_voice() {
-    let Some(session) = Session::open_with(false, true) else {
+    let Some(session) = Session::open_with(false, "&voice") else {
         return;
     };
     viso_rtc::testing::play_on_device(false);
@@ -572,11 +602,128 @@ fn a_page_answers_with_its_voice() {
 #[test]
 fn a_page_offers_its_voice() {
     viso_rtc::testing::play_on_device(false);
-    let Some(session) = Session::open_with(true, true) else {
+    let Some(session) = Session::open_with(true, "&voice") else {
         return;
     };
     // Added before the page's offer comes, the track goes on its section.
     let ours = session.peer.add_audio(AudioSource::Samples).unwrap();
     voices(&session, ours);
+    session.peer.close();
+}
+
+/// Sends the test pattern on `ours`, 30 pictures a second, until the page
+/// decoded a second of them, at their size and as H.264; decodes the
+/// page's camera meanwhile.
+fn pictures(session: &Session, ours: LocalVideo) {
+    const W: u32 = 640;
+    const H: u32 = 360;
+    let mut theirs: Option<RemoteVideo> = None;
+    let mut connected = false;
+    session.until("the call and the page's camera", |heard| {
+        match heard {
+            Heard::Call(Event::Video(video)) => theirs = Some(video.clone()),
+            Heard::Call(Event::State(State::Connected)) => connected = true,
+            _ => {}
+        }
+        connected && theirs.is_some()
+    });
+    let theirs = theirs.unwrap();
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let filming = {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            let start = Instant::now();
+            let (mut y, mut uv) = (Vec::new(), Vec::new());
+            let mut n = 0u32;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                let at = Duration::from_micros(u64::from(n) * 1_000_000 / 30);
+                std::thread::sleep((start + at).saturating_duration_since(Instant::now()));
+                viso_video::mock::planes(n, W, H, false, &mut y, &mut uv);
+                ours.push(VideoFrame {
+                    width: W,
+                    height: H,
+                    pixels: Pixels::Nv12 {
+                        y: &y,
+                        y_stride: W as usize,
+                        uv: &uv,
+                        uv_stride: W as usize,
+                        matrix: Matrix::Bt709,
+                        full_range: false,
+                    },
+                    time: at,
+                });
+                n += 1;
+            }
+            ours.stats()
+        })
+    };
+    let watching = {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            let mut shown = 0;
+            let mut size = None;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                theirs.frame(|frame| {
+                    shown += 1;
+                    size = Some((frame.width, frame.height));
+                });
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            (shown, size, theirs.stats())
+        })
+    };
+    let mut decoded = String::new();
+    session.until("the page to decode a second of pictures", |heard| {
+        let Heard::Page(kind, body) = heard else {
+            return false;
+        };
+        if kind != "decoded" {
+            return false;
+        }
+        decoded = body.clone();
+        let frames: u32 = body
+            .split_whitespace()
+            .next()
+            .and_then(|w| w.parse().ok())
+            .unwrap_or(0);
+        frames >= 30
+    });
+    // A second more of the page's pictures, to decode here.
+    std::thread::sleep(Duration::from_secs(1));
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let sent = filming.join().unwrap();
+    let (shown, size, received) = watching.join().unwrap();
+    eprintln!("the page decoded: {decoded}; sent {sent:?}");
+    eprintln!("shown here {shown}, {size:?}; received {received:?}");
+    let words: Vec<&str> = decoded.split_whitespace().collect();
+    assert_eq!(words[1], format!("{W}x{H}"), "{decoded}");
+    assert_eq!(words[2], "video/H264", "{decoded}");
+    assert!(shown >= 20, "{shown} of the page's pictures shown");
+    assert!(received.frames >= 20, "{received:?}");
+    let (w, h) = size.unwrap();
+    assert!(w >= 320 && h >= 180, "{w}x{h}");
+}
+
+#[test]
+fn a_page_answers_with_its_camera() {
+    let Some(session) = Session::open_with(false, "&video") else {
+        return;
+    };
+    let ours = session.peer.add_video(VideoInput::Pictures).unwrap();
+    session
+        .server
+        .tell("offer", &session.peer.create_offer().unwrap());
+    pictures(&session, ours);
+    session.peer.close();
+}
+
+#[test]
+fn a_page_offers_its_camera() {
+    let Some(session) = Session::open_with(true, "&video") else {
+        return;
+    };
+    // Added before the page's offer comes, the track goes on its section.
+    let ours = session.peer.add_video(VideoInput::Pictures).unwrap();
+    pictures(&session, ours);
     session.peer.close();
 }

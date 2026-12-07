@@ -5,7 +5,7 @@
 [![license](https://img.shields.io/crates/l/viso-rtc.svg)](#license)
 
 Calls for Viso apps over WebRTC: a peer connection to another app, or
-to a browser, carrying voice and data channels, peer to peer.
+to a browser, carrying voice, video and data channels, peer to peer.
 
 The app brings the signaling, a WebSocket of its own server's say, and
 passes through it what the call asks: one side's offer to the other,
@@ -75,6 +75,42 @@ the path (each end a host, server-reflexive or relayed address) and the
 codecs; `Event::Quality` tells when the path fares better or worse,
 `Good`, `Poor` or `Bad`, for the call's UI.
 
+A call carries pictures once a video track is added. With the
+`camera` feature the track sends what the camera a `CameraView` plays
+captures; with `screen`, a display or window shared through
+`viso-screen-capture`; else the app pushes pictures itself, NV12 or
+BGRA.
+
+```rust
+use viso_rtc::{Event, VideoInput};
+
+let camera = peer.add_video(VideoInput::Pictures)?;
+let _tap = camera.send_camera();
+// ... and among the events:
+Event::Video(theirs) => showing = Some(theirs.show_as("far")),
+```
+
+```viso
+CameraView { facing: CameraFacing::front }   // the preview, and what is sent
+Video { url: "live:far"; playing: true }      // the other side
+```
+
+`show_as` shows the other side's track in every `Video` view of
+`live:<name>` for as long as the returned `Showing` is held, in step
+with the call's sound; a view opened first waits for it, and the next
+call's track shown under the same name takes its place. The app can
+also take each picture itself with `RemoteVideo::frame`.
+
+Pictures go as H.264, Constrained Baseline, Main or High as the other
+side takes, coded and decoded by the platform's hardware. The path's
+estimate (TWCC) is shared among the tracks sent after the voice's
+share: a camera's track gives up resolution as it narrows, from 720p
+down to 180p, keeping its frame rate, and takes it back once the path
+has held more for a few seconds; a screen's keeps its size, for text to
+stay sharp, and gives up frames instead, down to 2 a second. A picture
+lost is repaired by a keyframe the receiving side asks for (PLI).
+Muting a video track sends nothing; the track stays in the call.
+
 Across the internet a call needs servers: STUN to learn the address
 its network shows the world, TURN to relay through where no other side
 can reach it, over UDP or TCP.
@@ -113,8 +149,12 @@ call, telling the other side.
 
 ```toml
 [dependencies]
-viso-rtc = "0.1"
+viso-rtc = { version = "0.1", features = ["camera"] }
 ```
+
+Features: `view` (on by default) shows remote tracks in `Video` views;
+`camera` sends the camera's pictures through `viso-camera`; `screen`
+shares a display or window through `viso-screen-capture`.
 
 ## License
 

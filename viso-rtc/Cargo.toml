@@ -12,6 +12,20 @@ description = "WebRTC calls for Viso apps: peer connections with data channels, 
 keywords = ["viso", "webrtc", "call", "datachannel", "p2p"]
 categories.workspace = true
 
+[features]
+default = ["view"]
+# A remote track shown by the framework's `video` view, under a name.
+view = ["dep:viso-media"]
+# The cameras' pictures sent on a local track.
+camera = ["dep:viso-camera"]
+# A shared display or window sent on a local track.
+screen = ["dep:viso-screen-capture"]
+
+[dependencies]
+viso-media = { workspace = true, optional = true }
+viso-camera = { workspace = true, optional = true }
+viso-screen-capture = { workspace = true, optional = true }
+
 # WebRTC carried in the crate, its crypto the system's where there is one,
 # else pure Rust: no C toolchain on any target.
 [target.'cfg(not(all(target_arch = "wasm32", target_os = "unknown")))'.dependencies]
@@ -21,6 +35,7 @@ mio = { workspace = true, features = ["os-poll", "net"] }
 turn-client-proto.workspace = true
 opus1.workspace = true
 viso-audio.workspace = true
+viso-video.workspace = true
 
 [target.'cfg(target_vendor = "apple")'.dependencies]
 str0m = { workspace = true, features = ["apple-crypto"] }

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use viso_rtc::{
     AudioSource, Config, DataChannel, Delivery, Event, LocalAudio, Peer, Quality, RemoteAudio,
-    State,
+    RemoteVideo, State,
 };
 
 /// Runs `future` on this thread; `None` where it did not finish
@@ -71,6 +71,8 @@ pub struct Call {
     pub channels: [Vec<DataChannel>; 2],
     /// The tracks of sound each side heard of.
     pub audio: [Vec<RemoteAudio>; 2],
+    /// The tracks of pictures each side was sent.
+    pub video: [Vec<RemoteVideo>; 2],
     /// The qualities each side told.
     pub quality: [Vec<Quality>; 2],
     pub candidates: [Vec<String>; 2],
@@ -105,6 +107,7 @@ impl Call {
             states: Default::default(),
             channels: Default::default(),
             audio: Default::default(),
+            video: Default::default(),
             quality: Default::default(),
             candidates: Default::default(),
             gathered: [0; 2],
@@ -131,6 +134,7 @@ impl Call {
                 Event::State(state) => self.states[side].push(state),
                 Event::Channel(channel) => self.channels[side].push(channel),
                 Event::Audio(audio) => self.audio[side].push(audio),
+                Event::Video(video) => self.video[side].push(video),
                 Event::Quality(quality) => self.quality[side].push(quality),
                 Event::CandidatesDone => self.gathered[side] += 1,
                 Event::NegotiationNeeded => self.negotiate[side] += 1,

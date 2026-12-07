@@ -307,6 +307,12 @@ impl Proxy {
             };
             let (ip, port) = (words[typ - 2], words[typ - 1]);
             let addr: SocketAddr = format!("{ip}:{port}").parse().unwrap();
+            // An address the other side saw it at is a face of the
+            // proxy's: it goes on as it is.
+            if self.faces.contains(&addr) {
+                out.push_str(line);
+                continue;
+            }
             real[side] = Some(addr);
             let face = self.faces[side];
             out.push_str(&line.replacen(

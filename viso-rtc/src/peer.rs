@@ -4,8 +4,8 @@ use std::future::poll_fn;
 use std::sync::Arc;
 
 use crate::{
-    AudioSource, Config, DataChannel, Delivery, LocalAudio, Quality, RemoteAudio, Result, Stats,
-    backend,
+    AudioSource, Config, DataChannel, Delivery, LocalAudio, LocalVideo, Quality, RemoteAudio,
+    RemoteVideo, Result, Stats, VideoInput, backend,
 };
 
 /// Where a call is.
@@ -49,6 +49,9 @@ pub enum Event {
     /// The other side sends a track of sound. It plays on the device at
     /// once; the app keeps it to mute it, or reads it itself.
     Audio(RemoteAudio),
+    /// The other side sends a track of pictures. They are decoded as they
+    /// come, for the app to show with [`RemoteVideo::frame`].
+    Video(RemoteVideo),
     /// The call's path fares better or worse: [`Peer::stats`] tells
     /// more.
     Quality(Quality),
@@ -134,6 +137,15 @@ impl Peer {
     pub fn add_audio(&self, source: AudioSource) -> Result<LocalAudio> {
         let audio = self.peer.add_audio(source)?;
         Ok(LocalAudio { audio })
+    }
+
+    /// Adds a track of pictures this side sends, the app pushing them in
+    /// as `input` says they are; it is negotiated as a track of sound is
+    /// ([`add_audio`](Self::add_audio)). Pictures go as H.264, coded by
+    /// the platform's encoder at the size and rate the path carries.
+    pub fn add_video(&self, input: VideoInput) -> Result<LocalVideo> {
+        let video = self.peer.add_video(input)?;
+        Ok(LocalVideo { video })
     }
 
     /// The next event; `None` once the call closed and every event before
