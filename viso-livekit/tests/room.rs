@@ -277,6 +277,77 @@ fn names_and_metadata_changed_are_told() {
     within(10, bob.disconnect());
 }
 
+#[test]
+fn a_track_in_a_codec_one_cannot_decode_comes_to_it_in_h264() {
+    use viso_livekit::{PublishOptions, RemoteTrack};
+    use viso_rtc::{AudioSource, VideoCodec, VideoInput};
+
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let ada = join(&server, "codecs", "ada");
+    // Bob takes H.264 alone; Cyd any codec.
+    let bob = within(
+        20,
+        Room::connect(
+            &server.url,
+            &server.token("codecs", "bob"),
+            options().video_codecs([VideoCodec::H264]),
+        ),
+    )
+    .unwrap();
+    let cyd = join(&server, "codecs", "cyd");
+    let mic = within(
+        10,
+        ada.publish_audio(AudioSource::Samples, PublishOptions::default()),
+    )
+    .unwrap();
+    let camera = within(
+        10,
+        ada.publish_video(VideoInput::Pictures, PublishOptions::default()),
+    )
+    .unwrap();
+    let best = VideoCodec::ALL.into_iter().find(|c| c.is_sent()).unwrap();
+    let filming = film(camera.video().clone(), mic.audio().clone(), 10.0);
+    let seen = |room: &Room| {
+        until(room, 15, |event| match event {
+            RoomEvent::TrackSubscribed {
+                track: RemoteTrack::Video(video),
+                ..
+            } => Some(video),
+            _ => None,
+        })
+    };
+    let (for_bob, for_cyd) = (seen(&bob), seen(&cyd));
+    // Each sees the pictures, Bob's coded again in H.264 where they were
+    // not.
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while (for_bob.stats().frames < 30 || for_cyd.stats().frames < 30) && Instant::now() < deadline
+    {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    eprintln!(
+        "{best:?}: bob {:?}, cyd {:?}",
+        for_bob.stats(),
+        for_cyd.stats()
+    );
+    assert!(for_bob.stats().frames >= 30, "{:?}", for_bob.stats());
+    assert!(for_cyd.stats().frames >= 30, "{:?}", for_cyd.stats());
+    // The server knows the track by the best codec this side sends.
+    let tracks = cyd.participant("ada").unwrap().tracks;
+    let publication = tracks.iter().find(|t| t.sid == camera.sid()).unwrap();
+    assert!(
+        publication
+            .mime_type
+            .eq_ignore_ascii_case(best.media_type()),
+        "{publication:?}"
+    );
+    filming.join().unwrap();
+    for room in [&ada, &bob, &cyd] {
+        within(10, room.disconnect());
+    }
+}
+
 /// Reads `audio` as the device would, for `seconds`.
 fn listen(audio: viso_rtc::RemoteAudio, seconds: u64) -> viso_rtc::AudioStats {
     let start = Instant::now();

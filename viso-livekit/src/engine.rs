@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use viso_net::Client;
 use viso_rtc::{
     AudioSource, Config, DataChannel, Delivery, Event, IceServer, LocalAudio, LocalVideo, Peer,
-    State, VideoInput,
+    State, VideoCodec, VideoInput,
 };
 use web_time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -79,7 +79,20 @@ pub(crate) enum Publish {
 /// A track added to the publisher, the server's id for it awaited.
 enum Reply {
     Audio(LocalAudio, Answerer<Result<(String, LocalAudio)>>),
-    Video(LocalVideo, Answerer<Result<(String, LocalVideo)>>),
+    Video(LocalVideo, Answerer<Result<(String, LocalVideo)>>, Codecs),
+    /// The copy of the track `sid`'s pictures, coded in its backup codec.
+    Copy {
+        sid: String,
+        copy: LocalVideo,
+    },
+}
+
+/// The codec a track of pictures goes in, and the one it is coded again
+/// in, once the server asks, for those that cannot decode the first.
+#[derive(Clone, Copy, Default)]
+struct Codecs {
+    primary: Option<VideoCodec>,
+    backup: Option<VideoCodec>,
 }
 
 impl Reply {
@@ -96,7 +109,11 @@ impl Reply {
                     None
                 }
             },
-            Reply::Video(video, answer) => match sid {
+            Reply::Copy { copy, .. } => {
+                copy.stop();
+                None
+            }
+            Reply::Video(video, answer, _) => match sid {
                 Ok(sid) => {
                     answer.give(Ok((sid, video.clone())));
                     Some(Local::Video(video))
@@ -153,6 +170,32 @@ struct Published {
     cid: String,
     info: proto::TrackInfo,
     local: Local,
+    codecs: Codecs,
+    /// Its pictures coded in the backup codec, once the server asked.
+    copy: Option<LocalVideo>,
+}
+
+impl Published {
+    fn stop(&self) {
+        self.local.stop();
+        if let Some(copy) = &self.copy {
+            copy.stop();
+        }
+    }
+}
+
+/// The codec a server or a client names (`h264`, `video/H264`), where it
+/// is one pictures go in here.
+fn codec_named(name: &str) -> Option<VideoCodec> {
+    let name = name.to_ascii_lowercase();
+    VideoCodec::ALL
+        .into_iter()
+        .find(|c| c.media_type().trim_start_matches("video/") == name.trim_start_matches("video/"))
+}
+
+/// The name the server knows `codec` by.
+fn codec_name(codec: VideoCodec) -> String {
+    codec.media_type().trim_start_matches("video/").to_owned()
 }
 
 /// A session being resumed: the attempts made, and when the media must be
@@ -236,6 +279,9 @@ struct Engine {
     /// published.
     pending: Vec<(String, Reply)>,
     published: Vec<Published>,
+    /// The codecs a track of pictures may be published in, the better
+    /// first: the app's that the server takes.
+    video_codecs: Vec<VideoCodec>,
     subscribed: Vec<Subscribed>,
     held: Vec<Held>,
     speakers: Vec<Speaker>,
@@ -278,7 +324,25 @@ pub(crate) async fn start(url: &str, token: &str, options: RoomOptions) -> Resul
         }
     };
     let (signal, join) = within(options.timeout, joining).await??;
-    let mut config = Config::new();
+    let wanted = if options.video_codecs.is_empty() {
+        VideoCodec::ALL.to_vec()
+    } else {
+        options.video_codecs.clone()
+    };
+    let taken: Vec<VideoCodec> = join
+        .enabled_publish_codecs
+        .iter()
+        .filter_map(|c| codec_named(&c.mime))
+        .collect();
+    let mut video_codecs: Vec<VideoCodec> = wanted
+        .iter()
+        .copied()
+        .filter(|c| taken.is_empty() || taken.contains(c))
+        .collect();
+    if video_codecs.is_empty() {
+        video_codecs.push(VideoCodec::H264);
+    }
+    let mut config = Config::new().video_codecs(wanted);
     let servers = match options.ice_servers {
         Some(servers) => servers,
         None => join.ice_servers.iter().filter_map(ice_server).collect(),
@@ -339,6 +403,7 @@ pub(crate) async fn start(url: &str, token: &str, options: RoomOptions) -> Resul
         offers: 0,
         pending: Vec::new(),
         published: Vec::new(),
+        video_codecs,
         subscribed: Vec::new(),
         held: Vec::new(),
         speakers: Vec::new(),
@@ -663,6 +728,7 @@ impl Engine {
                 self.unpublished_by_server(&unpublished.track_sid)
             }
             Response::Mute(mute) => self.muted_by_server(&mute.sid, mute.muted),
+            Response::SubscribedQualityUpdate(update) => self.wanted(&update),
             Response::SpeakersChanged(changed) => self.speakers(&changed.speakers),
             Response::ConnectionQuality(update) => {
                 for info in &update.updates {
@@ -861,7 +927,9 @@ impl Engine {
                     }));
             }
             Command::Unpublish { sid } => {
-                self.published.retain(|p| p.sid != sid);
+                if let Some(at) = self.published.iter().position(|p| p.sid == sid) {
+                    self.published.remove(at).stop();
+                }
                 self.shared.snapshot().local.tracks.retain(|t| t.sid != sid);
             }
             Command::NeedPublisher => {
@@ -903,35 +971,63 @@ impl Engine {
                 input,
                 options,
                 answer,
-            } => match self.publisher.add_video(input) {
-                Ok(video) => {
-                    let cid = video.track_id();
-                    let screen = input == VideoInput::Screen;
-                    let source = match options.source {
-                        TrackSource::Unknown if screen => TrackSource::ScreenShare,
-                        TrackSource::Unknown => TrackSource::Camera,
-                        source => source,
-                    };
-                    let (width, height) = if screen { (1920, 1080) } else { (1280, 720) };
-                    let request = proto::AddTrackRequest {
-                        cid: cid.clone(),
-                        name: options.name,
-                        r#type: proto::TrackType::Video as i32,
-                        source: source.to_proto() as i32,
-                        width,
-                        height,
-                        layers: vec![proto::VideoLayer {
+            } => {
+                // The best this side sends, H.264 its backup.
+                let primary = self
+                    .video_codecs
+                    .iter()
+                    .copied()
+                    .find(|c| c.is_sent())
+                    .unwrap_or(VideoCodec::H264);
+                let backup = (primary != VideoCodec::H264
+                    && self.video_codecs.contains(&VideoCodec::H264))
+                .then_some(VideoCodec::H264);
+                let codecs = Codecs {
+                    primary: Some(primary),
+                    backup,
+                };
+                match self.publisher.add_video_in(input, &[primary]) {
+                    Ok(video) => {
+                        let cid = video.track_id();
+                        let screen = input == VideoInput::Screen;
+                        let source = match options.source {
+                            TrackSource::Unknown if screen => TrackSource::ScreenShare,
+                            TrackSource::Unknown => TrackSource::Camera,
+                            source => source,
+                        };
+                        let (width, height) = if screen { (1920, 1080) } else { (1280, 720) };
+                        let layers = vec![proto::VideoLayer {
                             quality: proto::VideoQuality::High as i32,
                             width,
                             height,
                             ..Default::default()
-                        }],
-                        ..Default::default()
-                    };
-                    (cid, request, Reply::Video(video, answer))
+                        }];
+                        // The backup is named without a track until it is coded.
+                        let simulcast_codecs = std::iter::once((primary, cid.clone()))
+                            .chain(backup.map(|b| (b, String::new())))
+                            .map(|(codec, cid)| proto::SimulcastCodec {
+                                codec: codec_name(codec),
+                                cid,
+                                layers: layers.clone(),
+                                ..Default::default()
+                            })
+                            .collect();
+                        let request = proto::AddTrackRequest {
+                            cid: cid.clone(),
+                            name: options.name,
+                            r#type: proto::TrackType::Video as i32,
+                            source: source.to_proto() as i32,
+                            width,
+                            height,
+                            layers,
+                            simulcast_codecs,
+                            ..Default::default()
+                        };
+                        (cid, request, Reply::Video(video, answer, codecs))
+                    }
+                    Err(error) => return answer.give(Err(error.into())),
                 }
-                Err(error) => return answer.give(Err(error.into())),
-            },
+            }
         };
         self.outbox.push(Request::AddTrack(request));
         self.pending.push((cid, reply));
@@ -948,6 +1044,23 @@ impl Engine {
             return;
         };
         let (_, reply) = self.pending.remove(at);
+        if let Reply::Copy { sid, copy } = reply {
+            match self.published.iter_mut().find(|p| p.sid == sid) {
+                Some(track) => {
+                    if let Some(info) = published.track {
+                        track.info = info;
+                    }
+                    track.copy = Some(copy);
+                }
+                None => copy.stop(),
+            }
+            self.negotiate();
+            return;
+        }
+        let codecs = match &reply {
+            Reply::Video(_, _, codecs) => *codecs,
+            _ => Codecs::default(),
+        };
         let Some(info) = published.track else {
             reply.give(Err(Error::Protocol(
                 "a track published without its info".into(),
@@ -960,6 +1073,8 @@ impl Engine {
                 cid: published.cid.clone(),
                 info: info.clone(),
                 local,
+                codecs,
+                copy: None,
             });
         }
         if let Some(publication) = TrackPublication::from_proto(&info) {
@@ -968,9 +1083,86 @@ impl Engine {
         self.negotiate();
     }
 
+    /// What the server's subscribers take of a track of this side's: each
+    /// codec it goes in sent while one takes it, held back else, the
+    /// backup coded once one asks for that.
+    fn wanted(&mut self, update: &proto::SubscribedQualityUpdate) {
+        let Some(track) = self.published.iter().find(|p| p.sid == update.track_sid) else {
+            return;
+        };
+        let Local::Video(video) = &track.local else {
+            return;
+        };
+        let any = |qualities: &[proto::SubscribedQuality]| qualities.iter().any(|q| q.enabled);
+        let taken = |codec: Option<VideoCodec>| -> Option<bool> {
+            let codec = codec?;
+            update
+                .subscribed_codecs
+                .iter()
+                .find(|c| codec_named(&c.codec) == Some(codec))
+                .map(|c| any(&c.qualities))
+        };
+        if let Some(taken) = taken(track.codecs.primary) {
+            video.set_paused(!taken);
+        }
+        let Some(backup) = track.codecs.backup else {
+            return;
+        };
+        let backup_taken = taken(Some(backup));
+        if let Some(copy) = &track.copy {
+            if let Some(taken) = backup_taken {
+                copy.set_paused(!taken);
+            }
+            return;
+        }
+        let asked = self
+            .pending
+            .iter()
+            .any(|(_, r)| matches!(r, Reply::Copy { sid, .. } if *sid == track.sid));
+        if backup_taken != Some(true) || asked {
+            return;
+        }
+        let copy = match self.publisher.add_video_copy(video, &[backup]) {
+            Ok(copy) => copy,
+            Err(error) => {
+                log::warn!("viso-livekit: the backup codec could not be added: {error}");
+                return;
+            }
+        };
+        let cid = copy.track_id();
+        let info = &track.info;
+        let layers = vec![proto::VideoLayer {
+            quality: proto::VideoQuality::High as i32,
+            width: info.width,
+            height: info.height,
+            ..Default::default()
+        }];
+        let request = proto::AddTrackRequest {
+            cid: cid.clone(),
+            sid: track.sid.clone(),
+            name: info.name.clone(),
+            r#type: proto::TrackType::Video as i32,
+            source: info.source,
+            width: info.width,
+            height: info.height,
+            muted: info.muted,
+            layers: layers.clone(),
+            simulcast_codecs: vec![proto::SimulcastCodec {
+                codec: codec_name(backup),
+                cid: cid.clone(),
+                layers,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let sid = track.sid.clone();
+        self.outbox.push(Request::AddTrack(request));
+        self.pending.push((cid, Reply::Copy { sid, copy }));
+    }
+
     fn unpublished_by_server(&mut self, sid: &str) {
         if let Some(at) = self.published.iter().position(|p| p.sid == sid) {
-            self.published.remove(at).local.stop();
+            self.published.remove(at).stop();
         }
         self.shared.snapshot().local.tracks.retain(|t| t.sid != sid);
     }

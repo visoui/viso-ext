@@ -53,7 +53,13 @@ pauses a track, the server sending none of it meanwhile.
 
 This side publishes sound from the microphone or samples the app
 pushes, and pictures from the camera, a shared screen, or pictures the
-app pushes (`publish_video`), H.264 coded by the platform's encoder.
+app pushes (`publish_video`), coded by the platform's encoder in the
+best codec this side sends and the server takes: AV1, then H.265 (on a
+hardware encoder only), then H.264. A track in AV1 or H.265 names H.264
+as its backup: once a participant that cannot decode it subscribes,
+the server asks, and its pictures are coded in H.264 too, each coding
+held back while no one takes it. `RoomOptions::video_codecs` narrows
+the list, each way.
 Data goes to everyone or to the participants named, reliable and in
 order or lossy (`DataOptions::lossy`), with a topic.
 
@@ -71,9 +77,10 @@ a thread of the room's own. The futures need no async runtime. In the
 browser the same client runs on the page: its peer connections are the
 browser's, through `viso-rtc`'s web backend, its signal the page's
 WebSocket, and it is driven on the page's event loop. Browsers on
-LiveKit's web client share the room; their pictures come here as H.264,
-the codec this side decodes, where they publish it
-(`videoCodec: "h264"`).
+LiveKit's web client share the room, publishing in a codec this side
+decodes: H.264 (`videoCodec: "h264"`), AV1 or H.265 where this device
+decodes them, or AV1 with H.264 as its backup (`backupCodec`, which
+that client honours with `dynacast` on).
 
 [LiveKit]: https://livekit.io
 

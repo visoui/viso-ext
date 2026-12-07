@@ -4,7 +4,9 @@
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
-use viso_rtc::{AudioSource, DataChannel, IceServer, LocalAudio, LocalVideo, VideoInput};
+use viso_rtc::{
+    AudioSource, DataChannel, IceServer, LocalAudio, LocalVideo, VideoCodec, VideoInput,
+};
 
 use crate::engine::{self, Command, Publish};
 use crate::participant::{ConnectionQuality, Participant, Speaker, TrackPublication, TrackSource};
@@ -23,6 +25,12 @@ pub struct RoomOptions {
     pub ice_servers: Option<Vec<IceServer>>,
     /// How long joining may take, to the media connected.
     pub timeout: Duration,
+    /// The codecs pictures may go in, each way, the better first: every
+    /// one unless set. A track published goes in the first of them the
+    /// server takes and this side sends (AV1 and H.265 on a hardware
+    /// encoder only), H.264 coded too for those that cannot decode it once
+    /// the server asks; tracks subscribed to come in one this side decodes.
+    pub video_codecs: Vec<VideoCodec>,
 }
 
 impl Default for RoomOptions {
@@ -31,6 +39,7 @@ impl Default for RoomOptions {
             auto_subscribe: true,
             ice_servers: None,
             timeout: Duration::from_secs(15),
+            video_codecs: VideoCodec::ALL.to_vec(),
         }
     }
 }
@@ -48,6 +57,11 @@ impl RoomOptions {
 
     pub fn timeout(mut self, timeout: Duration) -> RoomOptions {
         self.timeout = timeout;
+        self
+    }
+
+    pub fn video_codecs(mut self, codecs: impl IntoIterator<Item = VideoCodec>) -> RoomOptions {
+        self.video_codecs = codecs.into_iter().collect();
         self
     }
 }
