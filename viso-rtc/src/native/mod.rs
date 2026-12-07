@@ -13,6 +13,7 @@ mod relay;
 mod report;
 mod servers;
 mod stun;
+mod tls;
 mod video;
 
 use std::collections::{HashMap, VecDeque};
@@ -38,6 +39,7 @@ pub(crate) use media::{LocalAudio, RemoteAudio};
 use relay::Relay;
 use report::Reports;
 use servers::Server;
+pub(crate) use tls::trust;
 use video::{Lip, Video};
 pub(crate) use video::{LocalVideo, RemoteVideo};
 

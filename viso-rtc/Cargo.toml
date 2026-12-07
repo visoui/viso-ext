@@ -38,6 +38,18 @@ opus1.workspace = true
 viso-audio.workspace = true
 viso-video.workspace = true
 
+# TURN over TLS: rustls over Graviola, pure Rust and assembly for the two
+# architectures it is written for, the server trusted as the system does.
+[target.'cfg(any(target_arch = "aarch64", target_arch = "x86_64"))'.dependencies]
+rustls = { workspace = true, features = ["std", "tls12"] }
+rustls-graviola.workspace = true
+# Whether the CPU has what Graviola takes.
+graviola.workspace = true
+
+# Android's roots are read from where it keeps them.
+[target.'cfg(all(any(target_arch = "aarch64", target_arch = "x86_64"), not(target_os = "android")))'.dependencies]
+rustls-platform-verifier.workspace = true
+
 # The browser's `RTCPeerConnection`, through the crate's script.
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 js-sys.workspace = true

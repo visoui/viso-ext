@@ -212,6 +212,119 @@ fn over_tcp(server: SocketAddr) -> SocketAddr {
     addr
 }
 
+/// The certificate the TLS server shows, for `localhost` alone, and its
+/// key.
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+const CERTIFICATE: &str = "\
+-----BEGIN CERTIFICATE-----
+MIIBbTCCARKgAwIBAgIJAOObYBlNgWdQMAoGCCqGSM49BAMCMBQxEjAQBgNVBAMM
+CWxvY2FsaG9zdDAgFw0yNjEyMDcyMDIwNDFaGA8yMTI2MTExMzIwMjA0MVowFDES
+MBAGA1UEAwwJbG9jYWxob3N0MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE9KBm
+ApJQMD/1asE6EH/LuLJkAhiQbuQ8x++6D9UnK4jfClWhL+R21JUDRFIPSkMJnB7L
+HqENumTEdDjhzt4fE6NLMEkwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCB4Aw
+EwYDVR0lBAwwCgYIKwYBBQUHAwEwFAYDVR0RBA0wC4IJbG9jYWxob3N0MAoGCCqG
+SM49BAMCA0kAMEYCIQDG5cHjQgXXW6h6tBjF84aiBmwWRneQ8ETBlFye/uS8ngIh
+ANq6pNmvPMemyHkG7M1DBwYy8wzHTM5I9veUazPqwerM
+-----END CERTIFICATE-----";
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+const KEY: &str = "\
+-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgF75CqPpjSO7hKTsL
+XbN1/K6gRw/pXJeKSks0u2g9YluhRANCAAT0oGYCklAwP/VqwToQf8u4smQCGJBu
+5DzH77oP1ScriN8KVaEv5HbUlQNEUg9KQwmcHsseoQ26ZMR0OOHO3h8T
+-----END PRIVATE KEY-----";
+
+/// A TURN server over TLS: what each connection carries opened and
+/// passed on to the TCP server at `server`, its answers sealed back.
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+fn over_tls(server: SocketAddr) -> SocketAddr {
+    use std::net::TcpStream;
+    use std::sync::Mutex;
+
+    use rustls::ServerConnection;
+    use rustls::pki_types::pem::PemObject;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+
+    /// Sends the client what TLS has to; answers whether it could.
+    fn send(tls: &mut ServerConnection, mut to: &TcpStream) -> bool {
+        while tls.wants_write() {
+            if tls.write_tls(&mut to).is_err() {
+                return false;
+            }
+        }
+        true
+    }
+
+    let certificate = CertificateDer::from_pem_slice(CERTIFICATE.as_bytes()).unwrap();
+    let key = PrivateKeyDer::from_pem_slice(KEY.as_bytes()).unwrap();
+    let config = Arc::new(
+        rustls::ServerConfig::builder_with_provider(Arc::new(rustls_graviola::default_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![certificate], key)
+            .unwrap(),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for client in listener.incoming().flatten() {
+            let tls = Arc::new(Mutex::new(ServerConnection::new(config.clone()).unwrap()));
+            let upstream = TcpStream::connect(server).unwrap();
+            let (tls_in, mut client_in, client_out, mut upstream_out) = (
+                tls.clone(),
+                client.try_clone().unwrap(),
+                client.try_clone().unwrap(),
+                upstream.try_clone().unwrap(),
+            );
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                let mut plain = Vec::new();
+                while let Ok(n) = client_in.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    plain.clear();
+                    {
+                        let mut tls = tls_in.lock().unwrap();
+                        let mut sealed = &buf[..n];
+                        while !sealed.is_empty() {
+                            tls.read_tls(&mut sealed).unwrap();
+                            if tls.process_new_packets().is_err() {
+                                // Its alert told, the connection is done.
+                                send(&mut tls, &client_out);
+                                return;
+                            }
+                            let _ = tls.reader().read_to_end(&mut plain);
+                        }
+                        if !send(&mut tls, &client_out) {
+                            break;
+                        }
+                    }
+                    if upstream_out.write_all(&plain).is_err() {
+                        break;
+                    }
+                }
+            });
+            std::thread::spawn(move || {
+                let mut upstream = upstream;
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = upstream.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    let mut tls = tls.lock().unwrap();
+                    tls.writer().write_all(&buf[..n]).unwrap();
+                    if !send(&mut tls, &client) {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    addr
+}
+
 /// The lifetime the relays are told their allocations have.
 const SHORT_LIFE: u32 = 2;
 
@@ -430,6 +543,87 @@ fn a_call_is_relayed_over_tcp() {
         "{path:?}"
     );
     assert!(!path_of(&call.peers[1]).tcp);
+}
+
+/// Has TURN over TLS trust [`CERTIFICATE`].
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+fn trust_the_server() {
+    use rustls::pki_types::CertificateDer;
+    use rustls::pki_types::pem::PemObject;
+
+    let certificate = CertificateDer::from_pem_slice(CERTIFICATE.as_bytes()).unwrap();
+    viso_rtc::testing::trust(certificate.to_vec());
+}
+
+#[test]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+fn a_call_is_relayed_over_tls() {
+    on_loopback();
+    trust_the_server();
+    let turn = Turn::start();
+    let tls = over_tls(over_tcp(turn.addr));
+    let a = Config::new()
+        .ice_server(
+            IceServer::new(format!("turns:localhost:{}", tls.port())).credentials(USER, PASSWORD),
+        )
+        .policy(IcePolicy::Relay);
+    let (mut call, chat) = Call::with(a, relayed(&turn));
+    call.connected();
+    call.until(|call| !call.channels[1].is_empty());
+    assert!(call.candidates[0].iter().all(|c| c.contains(" typ relay")));
+    let theirs = call.channels[1].remove(0);
+    for n in 0..32 {
+        wait(chat.send(vec![n as u8; 4000])).unwrap();
+    }
+    for n in 0..32 {
+        assert_eq!(
+            wait(theirs.receive()),
+            Some(Message::Binary(vec![n as u8; 4000]))
+        );
+    }
+    wait(theirs.send("back over TLS")).unwrap();
+    assert_eq!(
+        wait(chat.receive()),
+        Some(Message::Text("back over TLS".into()))
+    );
+    let path = path_of(&call.peers[0]);
+    assert!(
+        path.local_kind == CandidateKind::Relay && path.tcp,
+        "{path:?}"
+    );
+}
+
+#[test]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+fn a_server_its_certificate_does_not_name_relays_nothing() {
+    on_loopback();
+    trust_the_server();
+    let turn = Turn::start();
+    let tls = over_tls(over_tcp(turn.addr));
+    // The certificate names `localhost`, not the address.
+    let config = Config::new()
+        .ice_server(IceServer::new(format!("turns:{tls}")).credentials(USER, PASSWORD));
+    let started = Instant::now();
+    let peer = Peer::new(config).unwrap();
+    let _chat = peer
+        .open_channel("chat", viso_rtc::Delivery::Ordered)
+        .unwrap();
+    wait(peer.create_offer()).unwrap();
+    let mut found = Vec::new();
+    loop {
+        match wait(peer.next_event()) {
+            Some(Event::Candidate(candidate)) => found.push(candidate),
+            Some(Event::CandidatesDone) => break,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    assert!(!found.is_empty(), "no host candidates");
+    assert!(
+        found.iter().all(|c| !c.contains(" typ relay")),
+        "{found:#?}"
+    );
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(4), "done after {took:?}");
 }
 
 #[test]

@@ -134,8 +134,9 @@ impl VideoCodec {
 ///
 /// The URLs are `stun:host[:port]`, `turn:host[:port][?transport=udp|tcp]`
 /// and `turns:host[:port]`, the ports 3478 and, for `turns:`, 5349 unless
-/// given. TURN over TLS, `turns:`, is not carried yet: a server's other
-/// URLs serve.
+/// given. A `turns:` server's certificate is checked as the system checks
+/// a website's; on devices other than aarch64 and x86_64, and x86_64 ones
+/// older than AVX2, TLS is not carried and a server's other URLs serve.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IceServer {
     /// Its URLs, each a way to reach it.

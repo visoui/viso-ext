@@ -98,11 +98,14 @@ objc2-push-kit = { version = "0.3.2", default-features = false, features = [ "st
 # Android
 android-build = "0.1.4"
 
-# QUIC and TLS, for viso-net's WebTransport.
+# QUIC and TLS, for viso-net's WebTransport and viso-rtc's TURN.
 bytes = "1.11"
 quinn = { version = "0.11.12", default-features = false }
 rustls = { version = "0.23.27", default-features = false }
 rustls-platform-verifier = "0.7.1"
+# TLS crypto in pure Rust and assembly, for viso-rtc's TURN over TLS.
+graviola = "0.4.6"
+rustls-graviola = "0.4.6"
 tokio = { version = "1.53", default-features = false }
 # A WebTransport server, for viso-net's tests.
 wtransport = { version = "0.7.2", default-features = false }

@@ -21,6 +21,8 @@ use turn_client_proto::types::transmit::DelayedTransmitBuild;
 use turn_client_proto::types::{TransportType, TurnCredentials};
 use turn_client_proto::udp::TurnClientUdp;
 
+use super::tls::Tls;
+
 turn_client_proto::impl_client!(Client, (Udp, TurnClientUdp), (Tcp, TurnClientTcp));
 
 /// The longest message to or from a server the crate builds.
@@ -45,13 +47,17 @@ fn from_turn(at: turn_client_proto::stun::Instant) -> Instant {
 /// is lost, as on a path with no room.
 const BACKLOG: usize = 1 << 20;
 
-/// A TCP connection to a relay's server.
+/// A TCP connection to a relay's server, over TLS where it is reached
+/// so.
 pub(super) struct Link {
     pub(super) token: Token,
     stream: Arc<TcpStream>,
     /// What waits to be written, the connection being set up or full.
     out: Vec<u8>,
     connected: bool,
+    tls: Option<Box<Tls>>,
+    /// What last came opened, kept for its room.
+    opened: Vec<u8>,
 }
 
 impl Link {
@@ -61,7 +67,22 @@ impl Link {
             stream,
             out: Vec::new(),
             connected: false,
+            tls: None,
+            opened: Vec::new(),
         }
+    }
+
+    /// The connection carries `tls`, whose first flight is in `out`.
+    pub(super) fn sealed(token: Token, stream: Arc<TcpStream>, tls: Tls, out: Vec<u8>) -> Link {
+        Link {
+            out,
+            tls: Some(Box::new(tls)),
+            ..Link::new(token, stream)
+        }
+    }
+
+    pub(super) fn is_sealed(&self) -> bool {
+        self.tls.is_some()
     }
 
     /// Writes `bytes` whole after what waits, or none of them where the
@@ -70,8 +91,32 @@ impl Link {
         if self.out.len() + bytes.len() > BACKLOG {
             return Ok(());
         }
-        self.out.extend_from_slice(bytes);
+        match &mut self.tls {
+            Some(tls) => tls.seal(bytes, &mut self.out)?,
+            None => self.out.extend_from_slice(bytes),
+        }
         self.flush()
+    }
+
+    /// Opens what came over TLS, `bytes`, answering what TLS answers it.
+    /// Answers what the server sent, and whether it closed the connection.
+    pub(super) fn open(&mut self, bytes: &[u8]) -> io::Result<(Vec<u8>, bool)> {
+        let mut opened = std::mem::take(&mut self.opened);
+        opened.clear();
+        let closed = match &mut self.tls {
+            Some(tls) => tls.open(bytes, &mut opened, &mut self.out)?,
+            None => {
+                opened.extend_from_slice(bytes);
+                false
+            }
+        };
+        self.flush()?;
+        Ok((opened, closed))
+    }
+
+    /// Takes back the room of what [`open`](Link::open) answered.
+    pub(super) fn give_back(&mut self, opened: Vec<u8>) {
+        self.opened = opened;
     }
 
     /// Writes what waits, as far as the connection takes it.

@@ -16,6 +16,7 @@ use turn_client_proto::types::TransportType;
 use super::net::{Bound, Net};
 use super::relay::{Link, Relay};
 use super::servers::{Server, Via};
+use super::tls::Tls;
 use super::{Inner, Shared, Socket, Told, stun};
 use crate::{IcePolicy, State};
 
@@ -127,6 +128,7 @@ impl Inner {
                     }
                 }
                 Server::Turn {
+                    host,
                     via,
                     username,
                     password,
@@ -152,7 +154,21 @@ impl Inner {
                             username,
                             password,
                         )),
-                        Via::Tcp => {
+                        Via::Tcp | Via::Tls => {
+                            let mut first = Vec::new();
+                            let tls = match via {
+                                Via::Tls => match Tls::new(host, &mut first) {
+                                    Ok(tls) => Some(tls),
+                                    // The server's other URLs serve.
+                                    Err(error) => {
+                                        log::warn!(
+                                            "viso-rtc: no TLS to the TURN server {host}: {error}"
+                                        );
+                                        continue;
+                                    }
+                                },
+                                _ => None,
+                            };
                             let Some((token, stream)) = self.connect(*server) else {
                                 continue;
                             };
@@ -166,12 +182,12 @@ impl Inner {
                                 username,
                                 password,
                             );
-                            relay.link = Some(Link::new(token, stream));
+                            relay.link = Some(match tls {
+                                Some(tls) => Link::sealed(token, stream, tls, first),
+                                None => Link::new(token, stream),
+                            });
                             self.relays.push(relay);
                         }
-                        // TLS to the server is not carried yet: the server's
-                        // other URLs serve.
-                        Via::Tls => log::warn!("viso-rtc: TURN over TLS is not carried yet"),
                     }
                 }
             }
@@ -448,6 +464,37 @@ impl Inner {
         self.sockets.clear();
     }
 
+    /// Bytes came over TLS from the server of the relay at `at`: what they
+    /// open to is taken as the server's.
+    fn opened(&mut self, at: usize, bytes: &[u8], now: Instant) {
+        let Some(link) = &mut self.relays[at].link else {
+            return;
+        };
+        match link.open(bytes) {
+            Ok((opened, closed)) => {
+                if !opened.is_empty() {
+                    self.relay_receive(at, &opened, now);
+                }
+                if let Some(link) = &mut self.relays[at].link {
+                    link.give_back(opened);
+                }
+                if closed {
+                    log::debug!("viso-rtc: {} closed its connection", self.relays[at].server);
+                    self.relays[at].cut();
+                    self.reap();
+                }
+            }
+            Err(error) => {
+                log::warn!(
+                    "viso-rtc: TLS to the TURN server at {} failed: {error}",
+                    self.relays[at].server
+                );
+                self.relays[at].cut();
+                self.reap();
+            }
+        }
+    }
+
     /// The relay whose connection is at `token`.
     fn link_at(&self, token: Token) -> Option<usize> {
         self.relays
@@ -522,6 +569,9 @@ impl Shared {
                 return;
             };
             match bytes {
+                Some(bytes) if inner.relays[at].link.as_ref().is_some_and(Link::is_sealed) => {
+                    inner.opened(at, bytes, now);
+                }
                 Some(bytes) => {
                     inner.relay_receive(at, bytes, now);
                 }

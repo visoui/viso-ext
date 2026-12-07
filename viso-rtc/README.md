@@ -125,7 +125,7 @@ of, is ended (`is_ended`); one sent in its place comes as a new event.
 
 Across the internet a call needs servers: STUN to learn the address
 its network shows the world, TURN to relay through where no other side
-can reach it, over UDP or TCP.
+can reach it, over UDP, TCP or TLS.
 
 ```rust
 use viso_rtc::{Config, IcePolicy, IceServer, Peer};
@@ -135,11 +135,15 @@ let peer = Peer::new(
         .ice_server(IceServer::new("stun:stun.example.com"))
         .ice_server(
             IceServer::new("turn:turn.example.com")
-                .url("turn:turn.example.com?transport=tcp")
+                .url("turns:turn.example.com:443")
                 .credentials("user", "secret"),
         ),
 )?;
 ```
+
+A `turns:` server's certificate is checked as the system checks a
+website's. TLS is carried in pure Rust (rustls over Graviola) on aarch64
+and x86_64; elsewhere a server's other URLs serve.
 
 `IcePolicy::Relay` relays everything, so the other side learns no
 address of the device's. A call that hears nothing from the other side

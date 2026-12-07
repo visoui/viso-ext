@@ -77,6 +77,15 @@ pub mod testing {
         let _ = ips;
     }
 
+    /// Has TURN over TLS trust the certificate `der`, in DER, in place of
+    /// the system's trust, from the next connection on.
+    pub fn trust(der: Vec<u8>) {
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        super::native::trust(der);
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        let _ = der;
+    }
+
     /// Keeps the other sides' tracks off the device, for the app to
     /// [`read`](crate::RemoteAudio::read), or plays them again.
     pub fn play_on_device(on: bool) {
