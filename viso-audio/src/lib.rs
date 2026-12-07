@@ -64,6 +64,7 @@ mod feed;
 mod mixer;
 mod record;
 mod ring;
+mod route;
 mod session;
 mod sound;
 mod wav;
@@ -155,6 +156,10 @@ pub use encode::Encoding;
 pub use error::{Error, Result};
 pub use mixer::{Mixer, Playback, Priority, VOICES, VoiceId};
 pub use record::{Destination, Recorded, Recording, record};
+pub use route::{
+    Route, RouteKind, hand_session_to_system, route, routes, set_route, system_session_active,
+    watch_routes,
+};
 pub use session::{Session, SessionEvent, resume_session, session, set_session, watch_session};
 pub use sound::Sound;
 pub use viso_common::{PermissionState, Reply, ServiceError, ServiceResult};

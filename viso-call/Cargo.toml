@@ -1,0 +1,16 @@
+[package]
+name = "viso-call"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/viso-call"
+readme = "README.md"
+description = "The system's call integration for Viso apps: calls ringing and shown as the phone's own, on CallKit, Telecom and notifications"
+keywords = ["viso", "call", "callkit", "telecom", "voip"]
+categories.workspace = true
+
+[dependencies]
+viso-common.workspace = true

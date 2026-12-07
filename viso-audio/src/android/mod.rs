@@ -37,6 +37,7 @@ macro_rules! env_call {
 mod aaudio;
 mod decode;
 mod encode;
+pub(crate) mod route;
 mod session;
 
 pub(crate) use aaudio::Stream;

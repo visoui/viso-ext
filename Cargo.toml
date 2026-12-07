@@ -10,6 +10,7 @@ members = [
     "viso-battery",
     "viso-ble",
     "viso-brightness",
+    "viso-call",
     "viso-camera",
     "viso-common",
     "viso-connectivity",

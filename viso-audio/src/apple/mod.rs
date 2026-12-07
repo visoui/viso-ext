@@ -36,6 +36,8 @@ mod encode;
 #[cfg(target_os = "ios")]
 mod ios;
 #[cfg(target_os = "ios")]
+pub(crate) mod route;
+#[cfg(target_os = "ios")]
 use ios as host;
 #[cfg(target_os = "macos")]
 mod mac;
