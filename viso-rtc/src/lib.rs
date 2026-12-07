@@ -52,7 +52,7 @@ mod web;
 use web as backend;
 
 pub use channel::{DataChannel, Delivery, Message};
-pub use config::{Config, IcePolicy, IceServer};
+pub use config::{Config, IcePolicy, IceServer, VideoCodec};
 pub use error::{Error, Result};
 pub use media::{AudioSource, AudioStats, LocalAudio, RemoteAudio};
 pub use peer::{Event, Peer, State};

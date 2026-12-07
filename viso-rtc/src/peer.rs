@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use crate::{
     AudioSource, Config, DataChannel, Delivery, LocalAudio, LocalVideo, Quality, RemoteAudio,
-    RemoteVideo, Result, Stats, VideoInput, backend,
+    RemoteVideo, Result, Stats, VideoCodec, VideoInput, backend,
 };
 
 /// Where a call is.
@@ -151,10 +151,33 @@ impl Peer {
 
     /// Adds a track of pictures this side sends, the app pushing them in
     /// as `input` says they are; it is negotiated as a track of sound is
-    /// ([`add_audio`](Self::add_audio)). Pictures go as H.264, coded by
-    /// the platform's encoder at the size and rate the path carries.
+    /// ([`add_audio`](Self::add_audio)). Pictures go in the first codec
+    /// of the other side's this side sends (see
+    /// [`Config::video_codecs`]), coded by the platform's encoder at the
+    /// size and rate the path carries.
     pub fn add_video(&self, input: VideoInput) -> Result<LocalVideo> {
-        let video = self.peer.add_video(input)?;
+        let video = self.peer.add_video(input, &[], None)?;
+        Ok(LocalVideo { video })
+    }
+
+    /// Adds a track of pictures as [`add_video`](Self::add_video) does,
+    /// that goes in one of `codecs` only (of the call's): what a server
+    /// that forwards tracks is told before it takes one. Where the other
+    /// side takes none of them it sends nothing.
+    pub fn add_video_in(&self, input: VideoInput, codecs: &[VideoCodec]) -> Result<LocalVideo> {
+        let video = self.peer.add_video(input, codecs, None)?;
+        Ok(LocalVideo { video })
+    }
+
+    /// Adds a track carrying `track`'s pictures, those pushed to it and
+    /// its camera's, while `track` is not muted, coded again in one of
+    /// `codecs`: what a server that forwards tracks gives those that do
+    /// not decode `track`'s codec. It is muted, paused and stopped on its
+    /// own.
+    pub fn add_video_copy(&self, track: &LocalVideo, codecs: &[VideoCodec]) -> Result<LocalVideo> {
+        let video = self
+            .peer
+            .add_video(VideoInput::Pictures, codecs, Some(&track.video))?;
         Ok(LocalVideo { video })
     }
 

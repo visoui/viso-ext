@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use common::{next, wait};
 use viso_rtc::{
     AudioSource, Config, Event, LocalAudio, LocalVideo, Matrix, Peer, Pixels, RemoteAudio,
-    RemoteVideo, State, VideoFrame, VideoInput, VideoStats,
+    RemoteVideo, State, VideoCodec, VideoFrame, VideoInput, VideoStats,
 };
 use viso_video::{Nv12, Transfer, YuvMatrix, mock};
 
@@ -42,13 +42,21 @@ struct Film {
 /// a track of them, from what it says, and of sound where `sound`; `map`
 /// rewrites what one side, by its index, tells the other.
 fn call(inputs: [Option<VideoInput>; 2], sound: bool, map: impl Fn(usize, &str) -> String) -> Film {
+    call_in(&VideoCodec::ALL, inputs, sound, map)
+}
+
+/// [`call`], its pictures in `codecs` only.
+fn call_in(
+    codecs: &[VideoCodec],
+    inputs: [Option<VideoInput>; 2],
+    sound: bool,
+    map: impl Fn(usize, &str) -> String,
+) -> Film {
     let sending = inputs.map(|input| input.is_some());
     viso_rtc::testing::play_on_device(false);
     viso_rtc::testing::set_interfaces(Some(vec![std::net::Ipv4Addr::LOCALHOST.into()]));
-    let peers = [
-        Peer::new(Config::default()).unwrap(),
-        Peer::new(Config::default()).unwrap(),
-    ];
+    let config = || Config::default().video_codecs(codecs.iter().copied());
+    let peers = [Peer::new(config()).unwrap(), Peer::new(config()).unwrap()];
     let video = [0, 1].map(|s| inputs[s].map(|input| peers[s].add_video(input).unwrap()));
     let audio = [0, 1]
         .map(|s| (sound && sending[s]).then(|| peers[s].add_audio(AudioSource::Samples).unwrap()));
@@ -183,6 +191,49 @@ fn median(mut values: Vec<f32>) -> f32 {
     values[values.len() / 2]
 }
 
+/// Whether two calls on this device send each other pictures in `codec`:
+/// it decodes it, and encodes it, AV1 and H.265 in hardware.
+fn carries(codec: VideoCodec) -> bool {
+    use viso_video::{Codec, Engine, support};
+    let platform = match codec {
+        VideoCodec::Av1 => Codec::Av1,
+        VideoCodec::H265 => Codec::Hevc,
+        VideoCodec::H264 => return true,
+    };
+    support(platform).encode == Some(Engine::Hardware) && support(platform).decode.is_some()
+}
+
+#[test]
+fn each_codec_this_device_has_carries_pictures() {
+    for codec in VideoCodec::ALL {
+        if !carries(codec) {
+            eprintln!("{codec:?}: not both encoded and decoded here; passed over");
+            continue;
+        }
+        let film_ = call_in(
+            &[codec],
+            [Some(VideoInput::Pictures), None],
+            false,
+            |_, text| text.to_owned(),
+        );
+        let filming = film(film_.video[0].clone().unwrap(), 2.0);
+        let watching = watch(film_.seen[1].clone().unwrap(), 2.5);
+        let pushed = filming.join().unwrap();
+        let shown = watching.join().unwrap();
+        let numbers: Vec<u32> = shown.pictures.iter().map(|p| p.0).collect();
+        eprintln!("{codec:?}: {} of {} shown", numbers.len(), pushed.len());
+        assert!(numbers.windows(2).all(|p| p[1] > p[0]), "{numbers:?}");
+        assert_eq!(shown.unreadable, 0);
+        assert!(numbers.len() * 10 >= pushed.len() * 8, "{numbers:?}");
+        let codecs = film_.peers[0].stats().codecs;
+        assert!(
+            codecs.iter().any(|c| c == codec.media_type()),
+            "{codec:?}: {codecs:?}"
+        );
+        film_.peers[0].close();
+    }
+}
+
 #[test]
 fn pictures_arrive_decoded_and_in_order_both_ways() {
     let film_ = call([Some(VideoInput::Pictures); 2], false, |_, text| {
@@ -223,7 +274,9 @@ fn pictures_arrive_decoded_and_in_order_both_ways() {
         assert_eq!(received.keyframes_asked, 0, "{received:?}");
     }
     let stats = film_.peers[0].stats();
-    assert!(stats.codecs.iter().any(|c| c == "video/h264"), "{stats:?}");
+    // The best codec both sides handle.
+    let best = common::best_codec();
+    assert!(stats.codecs.iter().any(|c| c == best), "{best}: {stats:?}");
     film_.peers[0].close();
 }
 
@@ -332,9 +385,9 @@ struct Proxy {
 /// The longest a narrow link queues what it carries before it drops it.
 const QUEUE: Duration = Duration::from_millis(300);
 
-/// The payload types the call's H.264 retransmissions go at, and its
+/// The payload types the call's retransmissions of pictures go at, and its
 /// sound at.
-const RETRANSMISSIONS: [u8; 7] = [121, 107, 109, 120, 119, 36, 115];
+const RETRANSMISSIONS: [u8; 9] = [121, 107, 109, 120, 119, 36, 115, 103, 46];
 const OPUS: u8 = 111;
 
 impl Proxy {
@@ -635,7 +688,11 @@ fn sample(video: LocalVideo, seconds: f32) -> JoinHandle<Vec<(f32, VideoStats)>>
 fn a_camera_gives_up_resolution_to_a_narrow_link_and_takes_it_back() {
     let proxy = Arc::new(Proxy::start(Duration::ZERO));
     let rewriting = proxy.clone();
-    let film_ = call(
+    // H.264, which codes the few pictures here at about the bitrate it is
+    // given: the better codecs spend so much less on them that the path is
+    // not filled.
+    let film_ = call_in(
+        &[VideoCodec::H264],
         [Some(VideoInput::Pictures), None],
         false,
         move |side, text| rewriting.rewrite(side, text),

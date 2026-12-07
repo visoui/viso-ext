@@ -1,21 +1,23 @@
 //! A local track's pictures sent: each the app hands in brought to the
-//! size the path carries and coded by the platform's H.264 encoder on a
-//! thread of the track's own, its packets handed to the call.
+//! size the path carries and coded by the platform's encoder, in the codec
+//! the call negotiated, on a thread of the track's own, its packets handed
+//! to the call.
 
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use viso_video::{
-    EncoderConfig, H264Profile, Nv12, Packet, Picture, StreamEncoder, Transfer, YuvMatrix,
+    Codec, EncoderConfig, H264Profile, Nv12, Packet, Picture, StreamEncoder, Transfer, YuvMatrix,
 };
 
 use super::counters::Rate;
 use super::scale::{Planes, Scaler};
 use super::{Counters, VideoFrame, VideoInput};
+use crate::VideoCodec;
 
 /// The shorter side a camera's pictures go at, and the bitrate each
-/// wants, best first.
+/// wants in H.264, best first.
 const RUNGS: [(u32, u32); 5] = [
     (720, 1_200_000),
     (540, 700_000),
@@ -54,15 +56,69 @@ const CODING: Duration = Duration::from_millis(100);
 /// the encoder is told, as a share of it.
 const RETUNE: f64 = 0.05;
 
+/// What a track's pictures are coded as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Format {
+    H264(H264Profile),
+    Hevc,
+    Av1,
+}
+
+impl Format {
+    pub(crate) fn codec(self) -> Codec {
+        match self {
+            Format::H264(_) => Codec::H264,
+            Format::Hevc => Codec::Hevc,
+            Format::Av1 => Codec::Av1,
+        }
+    }
+
+    /// What a bit of it is worth in H.264's: the better codecs show as
+    /// much in fewer, so their pictures go larger on the same path.
+    fn worth(self) -> f64 {
+        match self {
+            Format::H264(_) => 1.0,
+            Format::Hevc => 1.3,
+            Format::Av1 => 1.5,
+        }
+    }
+
+    /// The format as a track keeps it: none is 0.
+    fn code(format: Option<Format>) -> u8 {
+        match format {
+            None => 0,
+            Some(Format::H264(H264Profile::ConstrainedBaseline)) => 1,
+            Some(Format::H264(H264Profile::Main)) => 2,
+            Some(Format::H264(H264Profile::High)) => 3,
+            Some(Format::Hevc) => 4,
+            Some(Format::Av1) => 5,
+        }
+    }
+
+    fn from_code(code: u8) -> Option<Format> {
+        Some(match code {
+            1 => Format::H264(H264Profile::ConstrainedBaseline),
+            2 => Format::H264(H264Profile::Main),
+            3 => Format::H264(H264Profile::High),
+            4 => Format::Hevc,
+            5 => Format::Av1,
+            _ => return None,
+        })
+    }
+}
+
 /// A coded picture, for the call to send.
 pub(crate) struct Coded {
     /// When it is shown, from the track's first picture.
     pub(crate) pts: Duration,
     /// When it was taken, on this side's clock.
     pub(crate) taken: Instant,
-    /// Its H.264 profile, as its parameter sets give it.
+    /// Its codec; for H.264 its `profile_idc`, as its parameter sets give
+    /// it.
+    pub(crate) codec: Codec,
     pub(crate) profile: u8,
-    /// Its NAL units in Annex B, a keyframe's led by its parameter sets.
+    /// Its NAL units in Annex B, a keyframe's led by its parameter sets;
+    /// AV1's OBUs, a keyframe's led by its sequence header.
     pub(crate) data: Vec<u8>,
 }
 
@@ -98,51 +154,66 @@ struct Slot {
 /// What a local track's handles share with its thread and the call.
 pub(crate) struct VideoShared {
     pub(crate) input: VideoInput,
+    /// The codecs it may go in, the call's where empty.
+    pub(crate) codecs: Vec<VideoCodec>,
     pub(crate) muted: AtomicBool,
+    /// Whether it is held back: no pictures coded, none sent, the other
+    /// side not told.
+    pub(crate) paused: AtomicBool,
     /// Whether the call is done with it.
     pub(crate) ended: AtomicBool,
     /// What the call allots it, in bits a second.
     pub(crate) bitrate: AtomicU32,
     /// Whether the other side asked for a keyframe.
     pub(crate) keyframe: AtomicBool,
-    /// The H.264 profile its section negotiated, as [`profile_code`]
+    /// What its section negotiated it be coded as, as [`Format::code`]
     /// gives it: none until it is.
-    profile: AtomicU8,
+    format: AtomicU8,
     pub(crate) counters: Counters,
     start: Instant,
     slot: Mutex<Slot>,
     ready: Condvar,
+    /// The tracks carrying its pictures too, each coding them its own way.
+    copies: Mutex<Vec<Weak<VideoShared>>>,
 }
 
 impl VideoShared {
-    pub(crate) fn new(input: VideoInput, bitrate: u32) -> Arc<VideoShared> {
+    pub(crate) fn new(input: VideoInput, bitrate: u32, codecs: &[VideoCodec]) -> Arc<VideoShared> {
         Arc::new(VideoShared {
             input,
+            codecs: codecs.to_vec(),
             muted: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
             ended: AtomicBool::new(false),
             bitrate: AtomicU32::new(bitrate),
             keyframe: AtomicBool::new(false),
-            profile: AtomicU8::new(0),
+            format: AtomicU8::new(0),
             counters: Counters::default(),
             start: Instant::now(),
             slot: Mutex::new(Slot::new()),
             ready: Condvar::new(),
+            copies: Mutex::new(Vec::new()),
         })
     }
 
-    /// Codes pictures at `profile` from now, or none until one is
-    /// negotiated.
-    pub(crate) fn set_profile(&self, profile: Option<H264Profile>) {
-        self.profile.store(profile_code(profile), Ordering::Relaxed);
+    /// Whether it may go in `codec`.
+    pub(crate) fn allows(&self, codec: VideoCodec) -> bool {
+        self.codecs.is_empty() || self.codecs.contains(&codec)
     }
 
-    fn profile(&self) -> Option<H264Profile> {
-        match self.profile.load(Ordering::Relaxed) {
-            1 => Some(H264Profile::ConstrainedBaseline),
-            2 => Some(H264Profile::Main),
-            3 => Some(H264Profile::High),
-            _ => None,
-        }
+    /// Hands the pictures it takes to `copy` too, from now.
+    pub(crate) fn copy_to(&self, copy: &Arc<VideoShared>) {
+        lock(&self.copies).push(Arc::downgrade(copy));
+    }
+
+    /// Codes pictures as `format` from now, or none until one is
+    /// negotiated.
+    pub(crate) fn set_format(&self, format: Option<Format>) {
+        self.format.store(Format::code(format), Ordering::Relaxed);
+    }
+
+    pub(crate) fn format(&self) -> Option<Format> {
+        Format::from_code(self.format.load(Ordering::Relaxed))
     }
 
     fn slot(&self) -> std::sync::MutexGuard<'_, Slot> {
@@ -156,12 +227,14 @@ impl VideoShared {
         self.ready.notify_all();
     }
 
-    /// Whether pictures were pushed lately: a track sending none takes
-    /// no share of the path.
+    /// Whether pictures were pushed lately and it is not held back: a
+    /// track sending none takes no share of the path.
     pub(crate) fn is_active(&self) -> bool {
-        self.slot()
-            .came
-            .is_some_and(|at| at.elapsed() < Duration::from_secs(1))
+        !self.paused.load(Ordering::Relaxed)
+            && self
+                .slot()
+                .came
+                .is_some_and(|at| at.elapsed() < Duration::from_secs(1))
     }
 
     /// The most a track wants, in bits a second, for the path to be
@@ -173,20 +246,60 @@ impl VideoShared {
         }
     }
 
+    /// What a camera's track would send at the rung above its own, in its
+    /// codec's bits: the path is kept carrying that much (padded where the
+    /// pictures come to less), for its estimate to hold and the climb to be
+    /// seen to fit. Nothing at the top rung, or for a screen.
+    pub(crate) fn climbs_at(&self) -> u32 {
+        let Some(format) = self.format() else {
+            return 0;
+        };
+        if self.input == VideoInput::Screen {
+            return 0;
+        }
+        match self.slot().rung {
+            Some(rung) if rung > 0 => {
+                (f64::from(RUNGS[rung - 1].1) * CLIMB_MARGIN / format.worth()) as u32
+            }
+            _ => 0,
+        }
+    }
+
+    /// Takes `frame` in, and hands it to the tracks carrying it too,
+    /// unless it is muted.
+    pub(crate) fn push(&self, frame: &VideoFrame<'_>) {
+        if self.muted.load(Ordering::Relaxed) || self.ended.load(Ordering::Relaxed) {
+            return;
+        }
+        let copies: Vec<Arc<VideoShared>> = {
+            let mut copies = lock(&self.copies);
+            copies.retain(|c| {
+                c.upgrade()
+                    .is_some_and(|c| !c.ended.load(Ordering::Relaxed))
+            });
+            copies.iter().filter_map(Weak::upgrade).collect()
+        };
+        for copy in copies {
+            copy.push(frame);
+        }
+        self.take(frame);
+    }
+
     /// Takes `frame` in, scaled for the path, unless the track sends no
     /// more pictures than it does now.
-    pub(crate) fn push(&self, frame: &VideoFrame<'_>) {
-        if self.muted.load(Ordering::Relaxed)
-            || self.ended.load(Ordering::Relaxed)
-            || self.profile().is_none()
-        {
+    fn take(&self, frame: &VideoFrame<'_>) {
+        let Some(format) = self.format() else {
+            return;
+        };
+        if self.paused.load(Ordering::Relaxed) {
             return;
         }
         let Some(frame) = &frame.even() else {
             return;
         };
         let now = Instant::now();
-        let bitrate = self.bitrate.load(Ordering::Relaxed);
+        // The size and rate go by what the bits show, in H.264's.
+        let bitrate = (f64::from(self.bitrate.load(Ordering::Relaxed)) * format.worth()) as u32;
         let (size, rate, pts, mut planes, mut scaler) = {
             let mut slot = self.slot();
             if let Some(came) = slot.came.replace(now) {
@@ -249,14 +362,8 @@ impl VideoShared {
     }
 }
 
-/// `profile` as a track keeps it.
-fn profile_code(profile: Option<H264Profile>) -> u8 {
-    match profile {
-        None => 0,
-        Some(H264Profile::ConstrainedBaseline) => 1,
-        Some(H264Profile::Main) => 2,
-        Some(H264Profile::High) => 3,
-    }
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// `width × height` scaled to `scale`, each side even and at least 2.
@@ -380,7 +487,7 @@ impl Slot {
 /// The encoder a track codes with, as set up.
 struct Coder {
     encoder: StreamEncoder,
-    profile: H264Profile,
+    format: Format,
     bitrate: u32,
     rate: f64,
 }
@@ -396,32 +503,38 @@ pub(crate) fn run(shared: Arc<VideoShared>, mut send: impl FnMut(Coded) -> bool)
         let now = Instant::now();
         let (w, h) = (pending.planes.width, pending.planes.height);
         let bitrate = shared.bitrate.load(Ordering::Relaxed);
-        let Some(profile) = shared.profile() else {
+        let Some(format) = shared.format() else {
             shared.give_back(pending.planes);
             continue;
         };
         let fresh = coder.as_ref().is_none_or(|c| {
-            (c.encoder.config().width, c.encoder.config().height) != (w, h) || c.profile != profile
+            (c.encoder.config().width, c.encoder.config().height) != (w, h) || c.format != format
         });
         if fresh {
-            let config = EncoderConfig::new(w, h, pending.rate)
+            let mut config = EncoderConfig::new(w, h, pending.rate)
+                .codec(format.codec())
                 .bitrate(bitrate)
                 .keyframe_interval((pending.rate * KEYFRAME_SECONDS) as u32)
-                .profile(profile)
                 .realtime(true);
+            if let Format::H264(profile) = format {
+                config = config.profile(profile);
+            }
             coder = match StreamEncoder::new(config) {
                 Ok(encoder) => {
                     failed = false;
                     Some(Coder {
                         encoder,
-                        profile,
+                        format,
                         bitrate,
                         rate: pending.rate,
                     })
                 }
                 Err(error) => {
                     if !failed {
-                        log::warn!("viso-rtc: no encoder for a {w}×{h} picture: {error}");
+                        log::warn!(
+                            "viso-rtc: no {:?} encoder for a {w}×{h} picture: {error}",
+                            format.codec()
+                        );
                     }
                     failed = true;
                     shared.counters.dropped.fetch_add(1, Ordering::Relaxed);
@@ -503,13 +616,25 @@ pub(crate) fn run(shared: Arc<VideoShared>, mut send: impl FnMut(Coded) -> bool)
 
 /// `packet` as the call sends it.
 fn coded(encoder: &StreamEncoder, packet: &Packet, start: Instant) -> Option<Coded> {
-    let sets = encoder.parameter_sets()?;
-    let profile = *sets.sps.get(1)?;
+    let codec = encoder.config().codec;
+    let (profile, data) = match codec {
+        Codec::Av1 => (0, packet.data.clone()),
+        _ => {
+            let sets = encoder.parameter_sets()?;
+            let profile = if codec == Codec::H264 {
+                *sets.sps.get(1)?
+            } else {
+                0
+            };
+            (profile, packet.annex_b(&sets))
+        }
+    };
     Some(Coded {
         pts: packet.pts,
         taken: start + packet.pts,
+        codec,
         profile,
-        data: packet.annex_b(&sets),
+        data,
     })
 }
 

@@ -35,7 +35,7 @@ pub(crate) use media::{LocalAudio, LocalVideo, RemoteAudio, RemoteVideo};
 use crate::stats::Judge;
 use crate::{
     AudioSource, CandidateKind, Config, DataChannel, Delivery, Error, Event, IcePolicy, IceServer,
-    Path, Quality, Result, State, Stats, VideoInput,
+    Path, Quality, Result, State, Stats, VideoCodec, VideoInput,
 };
 
 #[wasm_bindgen(module = "/src/web/rtc.js")]
@@ -46,6 +46,7 @@ extern "C" {
         servers: &Array,
         relay: bool,
         bitrate: u32,
+        codecs: &Array,
         tell: &Function,
     ) -> std::result::Result<RtcPeer, JsValue>;
     #[wasm_bindgen(method)]
@@ -70,9 +71,28 @@ extern "C" {
     #[wasm_bindgen(method, catch)]
     fn audio(this: &RtcPeer, microphone: bool) -> std::result::Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch)]
-    fn video(this: &RtcPeer, screen: bool) -> std::result::Result<JsValue, JsValue>;
+    fn video(
+        this: &RtcPeer,
+        screen: bool,
+        codecs: &Array,
+        of: &JsValue,
+    ) -> std::result::Result<JsValue, JsValue>;
+    fn sends(name: &str) -> bool;
     #[wasm_bindgen(method)]
     fn close(this: &RtcPeer);
+}
+
+/// `codecs` by the names the script knows them by: `av1`, `h265`, `h264`.
+fn names(codecs: &[VideoCodec]) -> Array {
+    codecs
+        .iter()
+        .map(|c| JsValue::from_str(c.media_type().trim_start_matches("video/")))
+        .collect()
+}
+
+/// Whether the browser sends pictures in `codec`.
+pub(crate) fn encodable(codec: VideoCodec) -> bool {
+    codec == VideoCodec::H264 || sends(codec.media_type().trim_start_matches("video/"))
 }
 
 /// What the script tells the crate through: what of, and what.
@@ -314,10 +334,12 @@ impl Peer {
         let heard = shared.clone();
         let tell = Tell::new(move |kind: String, value: JsValue| told(key, &heard, &kind, value));
         let servers: Array = config.servers.iter().map(server).collect();
+        let codecs = names(&config.video_codecs);
         let peer = RtcPeer::new(
             &servers,
             config.policy == IcePolicy::Relay,
             config.audio_bitrate,
+            &codecs,
             tell.as_ref().unchecked_ref(),
         )
         .map_err(|e| Error::Server(describe(&e)))?;
@@ -405,10 +427,18 @@ impl Peer {
         Ok(LocalAudio::hold(track, self.key))
     }
 
-    pub(crate) fn add_video(&self, input: VideoInput) -> Result<LocalVideo> {
+    pub(crate) fn add_video(
+        &self,
+        input: VideoInput,
+        codecs: &[VideoCodec],
+        of: Option<&LocalVideo>,
+    ) -> Result<LocalVideo> {
+        let of = of
+            .and_then(LocalVideo::object)
+            .unwrap_or(JsValue::UNDEFINED);
         let track = self
             .rtc()?
-            .video(input == VideoInput::Screen)
+            .video(input == VideoInput::Screen, &names(codecs), &of)
             .map_err(|e| Error::Video(describe(&e)))?;
         Ok(LocalVideo::hold(track, self.key))
     }

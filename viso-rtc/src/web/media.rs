@@ -58,6 +58,8 @@ extern "C" {
     fn stop_camera(this: &RtcLocalVideo, n: u32);
     #[wasm_bindgen(method, js_name = setMuted)]
     fn set_muted(this: &RtcLocalVideo, muted: bool);
+    #[wasm_bindgen(method, js_name = setPaused)]
+    fn set_paused(this: &RtcLocalVideo, paused: bool);
     #[wasm_bindgen(method)]
     fn muted(this: &RtcLocalVideo) -> bool;
     #[wasm_bindgen(method, getter)]
@@ -250,6 +252,11 @@ impl LocalVideo {
         held(self.key)
     }
 
+    /// The script's track, for another to copy.
+    pub(super) fn object(&self) -> Option<JsValue> {
+        self.track().map(JsValue::from)
+    }
+
     pub(crate) fn push(&self, frame: VideoFrame<'_>) {
         let (Some(track), Some(frame)) = (self.track(), frame.even()) else {
             return;
@@ -267,6 +274,12 @@ impl LocalVideo {
 
     pub(crate) fn is_muted(&self) -> bool {
         self.track().is_some_and(|t| t.muted())
+    }
+
+    pub(crate) fn set_paused(&self, paused: bool) {
+        if let Some(track) = self.track() {
+            track.set_paused(paused);
+        }
     }
 
     pub(crate) fn stats(&self) -> VideoStats {

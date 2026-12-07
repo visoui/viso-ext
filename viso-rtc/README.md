@@ -102,8 +102,17 @@ with the call's sound; a view opened first waits for it, and the next
 call's track shown under the same name takes its place. The app can
 also take each picture itself with `RemoteVideo::frame`.
 
-Pictures go as H.264, Constrained Baseline, Main or High as the other
-side prefers, coded and decoded by the platform's hardware. The path's
+Pictures go in the best codec the two sides share: AV1, then H.265,
+then H.264. Each side offers the codecs it decodes, the better first,
+and a sender takes the first of the other side's it encodes: AV1 and
+H.265 only where the platform has a hardware encoder for them, H.264
+everywhere (Constrained Baseline, Main or High as the other side
+prefers), so the two ways may differ. `Config::video_codecs` narrows or
+reorders the list; `Peer::add_video_in` keeps a track to some of it,
+and `Peer::add_video_copy` codes a track's pictures again in another,
+as a server forwarding tracks asks for those that cannot decode the
+first. Coding and decoding are the platform's, in hardware where it
+has it. The path's
 estimate (TWCC) is shared among the tracks sent after the voice's
 share: a camera's track gives up resolution as it narrows, from 720p
 down to 180p, keeping its frame rate, and takes it back once the path
@@ -154,9 +163,9 @@ cancelled; pictures the app pushes are drawn into a canvas the call
 sends. The other side's sound plays through an `<audio>` element of
 each track's own, so `RemoteAudio::read` hands silence there; its
 pictures show in `Video` views through `show_as` as natively, and
-`RemoteVideo::frame` reads them back. Pictures go as H.264 there too
-where the other side takes it, so that a native side, or a server
-forwarding them to one, decodes them.
+`RemoteVideo::frame` reads them back. The browser's codecs go in the
+same order, AV1, H.265, H.264, of those it has (`setCodecPreferences`
+on each section), and it sends the first of the other side's it can.
 
 [str0m]: https://github.com/algesten/str0m
 

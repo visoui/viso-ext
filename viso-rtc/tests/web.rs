@@ -373,8 +373,8 @@ fn two_pages_call_each_other() {
     assert_eq!(b.audio.as_deref(), Some(a_mic.as_str()));
     assert_eq!(b.video.as_deref(), Some(a_camera.as_str()));
     assert!(a.codecs.contains("audio/opus"), "{}", a.codecs);
-    // Pictures go as H.264 between browsers too.
-    assert!(a.codecs.contains("video/H264"), "{}", a.codecs);
+    // Browsers both send AV1, the best codec, as the crate asks of them.
+    assert!(a.codecs.contains("video/av1"), "{}", a.codecs);
     for page in ["a", "b"] {
         server.tell(page, "close", "");
     }
@@ -598,6 +598,20 @@ fn native_call(page_offers: bool) {
     assert_eq!(seen.track_id(), page_camera);
     if page_offers {
         assert_eq!(page.echoes, ["hello", "102400 bytes true"]);
+    }
+    // Each side sends the best codec the other takes that it can send:
+    // the page AV1 where this side decodes it.
+    let here = peer.stats().codecs;
+    eprintln!("codecs here {here:?}, at the page {}", page.codecs);
+    for codec in here.iter().filter(|c| c.starts_with("video/")) {
+        assert!(
+            page.codecs.contains(codec.as_str()),
+            "{here:?} {}",
+            page.codecs
+        );
+    }
+    if viso_video::support(viso_video::Codec::Av1).decode.is_some() {
+        assert!(here.iter().any(|c| c == "video/av1"), "{here:?}");
     }
     server.tell("p", "close", "");
     peer.close();

@@ -47,24 +47,38 @@ function msid(sdp, mid) {
   return ["", ""];
 }
 
+/** The codecs pictures may go in, by the names the Rust half gives them. */
+const NAMED = { "video/av1": "av1", "video/h265": "h265", "video/h264": "h264" };
+
 /**
- * Puts H.264 first among the codecs `transceiver` offers or answers, as the
- * crate sends natively: a side decoding nothing else takes it, and so does a
- * server forwarding the pictures to such sides. Constrained Baseline in
- * packetization mode 1 leads, then the other H.264 profiles, then the rest
- * in the browser's order.
+ * Orders the codecs `transceiver` offers or answers as `order` names them
+ * (`av1`, `h265`, `h264`), the better first, of those the browser decodes:
+ * a sender takes the first of the other side's it can send. H.264's
+ * Constrained Baseline in packetization mode 1 leads its own; a named codec
+ * left out of `order` is left out; the rest follow in the browser's order.
  */
-function preferH264(transceiver) {
+function preferCodecs(transceiver, order) {
   if (!transceiver?.setCodecPreferences || !globalThis.RTCRtpReceiver?.getCapabilities) return;
   const codecs = RTCRtpReceiver.getCapabilities("video")?.codecs ?? [];
   const rank = (codec) => {
-    if (codec.mimeType.toLowerCase() !== "video/h264") return 2;
+    const name = NAMED[codec.mimeType.toLowerCase()];
+    if (!name) return order.length * 2;
+    const at = order.indexOf(name);
+    if (at < 0) return -1;
     const fmtp = codec.sdpFmtpLine ?? "";
-    return fmtp.includes("packetization-mode=1") && fmtp.includes("profile-level-id=42e01f") ? 0 : 1;
+    const baseline = fmtp.includes("packetization-mode=1") && fmtp.includes("profile-level-id=42e01f");
+    return at * 2 + (name === "h264" && !baseline ? 1 : 0);
   };
+  const kept = codecs.filter((c) => rank(c) >= 0).sort((a, b) => rank(a) - rank(b));
   try {
-    transceiver.setCodecPreferences([...codecs].sort((a, b) => rank(a) - rank(b)));
+    transceiver.setCodecPreferences(kept);
   } catch {}
+}
+
+/** Whether the browser sends pictures in `name` (`av1`, `h265`, `h264`). */
+export function sends(name) {
+  const codecs = globalThis.RTCRtpSender?.getCapabilities?.("video")?.codecs ?? [];
+  return codecs.some((c) => NAMED[c.mimeType.toLowerCase()] === name);
 }
 
 /** What failed, as the Rust half reads it: `kind:why`. */
@@ -79,7 +93,7 @@ function delta(now, last, key) {
 }
 
 export class RtcPeer {
-  constructor(servers, relay, bitrate, tell) {
+  constructor(servers, relay, bitrate, codecs, tell) {
     const pc = new RTCPeerConnection({
       iceServers: servers,
       iceTransportPolicy: relay ? "relay" : "all",
@@ -88,6 +102,7 @@ export class RtcPeer {
     });
     this.pc = pc;
     this.bitrate = bitrate;
+    this.codecs = codecs;
     this.say = (kind, value) => {
       if (!this.closed) tell(kind, value);
     };
@@ -122,6 +137,7 @@ export class RtcPeer {
     if (this.closed) throw "closed";
     if (!this.pc.getTransceivers().length && !this.channels) throw "nothing";
     this.began = true;
+    this.prefer();
     try {
       await this.pc.setLocalDescription();
     } catch (e) {
@@ -129,6 +145,17 @@ export class RtcPeer {
     }
     this.watch();
     return this.pc.localDescription.sdp;
+  }
+
+  /** Orders the codecs of every section of pictures as its track or the call asks. */
+  prefer() {
+    const orders = new Map();
+    for (const l of this.locals) if (l.order) orders.set(l.sender, l.order);
+    for (const t of this.pc.getTransceivers()) {
+      if (!t.stopped && t.receiver.track?.kind === "video") {
+        preferCodecs(t, orders.get(t.sender) ?? this.codecs);
+      }
+    }
   }
 
   async answer(sdp) {
@@ -140,6 +167,7 @@ export class RtcPeer {
       throw failure("description", e);
     }
     this.release();
+    this.prefer();
     try {
       await this.pc.setLocalDescription();
     } catch (e) {
@@ -200,8 +228,13 @@ export class RtcPeer {
     return track;
   }
 
-  video(screen) {
-    const track = new RtcLocalVideo(this, screen);
+  /**
+   * A track of pictures, in `codecs` of the call's (the call's own where
+   * none), carrying `of`'s pictures where it is given.
+   */
+  video(screen, codecs, of) {
+    const order = codecs.length ? codecs.filter((c) => this.codecs.includes(c)) : null;
+    const track = new RtcLocalVideo(this, screen, order, of ?? null);
     this.locals.add(track);
     return track;
   }
@@ -241,6 +274,7 @@ export class RtcPeer {
       encoding.maxBitrate = this.bitrate;
       sender.setParameters(parameters).catch(() => {});
     }
+    for (const t of this.locals) t.hold?.();
     this.watch();
   }
 
@@ -338,7 +372,7 @@ export class RtcPeer {
         lost += delta(s, before, "packetsLost");
         received += delta(s, before, "packetsReceived");
         sample.inbound.set(s.id, s);
-        if (s.codecId) codecs.add(report.get(s.codecId)?.mimeType);
+        if (s.codecId) codecs.add(report.get(s.codecId)?.mimeType?.toLowerCase());
         if (s.kind === "audio") {
           if (s.jitter != null) stats.jitter = Math.max(stats.jitter ?? 0, s.jitter);
           delay += delta(s, before, "jitterBufferDelay");
@@ -348,7 +382,7 @@ export class RtcPeer {
           if (remote.track.id === s.trackIdentifier) remote.counted(s, before);
         }
       } else if (s.type === "outbound-rtp") {
-        if (s.codecId) codecs.add(report.get(s.codecId)?.mimeType);
+        if (s.codecId) codecs.add(report.get(s.codecId)?.mimeType?.toLowerCase());
         if (s.kind === "audio") stats.audioBitrate = Math.max(stats.audioBitrate, s.targetBitrate ?? 0);
         const source = report.get(s.mediaSourceId);
         if (source?.trackIdentifier) outbound.set(source.trackIdentifier, [s, source]);
@@ -544,27 +578,59 @@ export class RtcRemoteAudio {
 }
 
 export class RtcLocalVideo {
-  constructor(peer, screen) {
+  constructor(peer, screen, order, of) {
     this.peer = peer;
-    // The pictures the app pushes, drawn into a canvas the call sends.
-    this.canvas = document.createElement("canvas");
-    this.canvas.width = 16;
-    this.canvas.height = 16;
-    this.paint = this.canvas.getContext("2d");
-    this.track = this.canvas.captureStream().getVideoTracks()[0];
-    this.track.contentHint = screen ? "detail" : "motion";
+    this.order = order;
+    // The track whose pictures it carries, coded again, and those that
+    // carry its own.
+    this.of = of;
+    this.copies = new Set();
+    if (of) {
+      this.track = of.track.clone();
+    } else {
+      // The pictures the app pushes, drawn into a canvas the call sends.
+      this.canvas = document.createElement("canvas");
+      this.canvas.width = 16;
+      this.canvas.height = 16;
+      this.paint = this.canvas.getContext("2d");
+      this.track = this.canvas.captureStream().getVideoTracks()[0];
+      this.track.contentHint = screen ? "detail" : "motion";
+    }
     this.id = this.track.id;
     this.sender = peer.pc.addTrack(this.track, peer.stream);
-    preferH264(peer.pc.getTransceivers().find((t) => t.sender === this.sender));
     this.isMuted = false;
+    this.paused = false;
     this.stopped = false;
     this.cameras = 0;
     this.camera = null;
+    // The copy of `of`'s camera it sends, while `of` sends one.
+    this.followed = null;
     this.stats = {};
+    if (of) {
+      of.copies.add(this);
+      this.follow(of.camera?.track ?? null);
+      this.enable();
+    }
+  }
+
+  /** Sends a copy of `camera`, or its own pictures where none. */
+  follow(camera) {
+    if (this.stopped) return;
+    this.followed?.stop();
+    this.followed = camera?.clone() ?? null;
+    this.enable();
+    this.sender.replaceTrack(this.followed ?? this.track).catch(() => {});
+  }
+
+  /** Sends while neither it nor the track it copies is muted. */
+  enable() {
+    const on = !this.isMuted && !this.of?.isMuted;
+    this.track.enabled = on;
+    if (this.followed) this.followed.enabled = on;
   }
 
   push(width, height, rgba) {
-    if (this.stopped || this.camera) return;
+    if (this.stopped || this.camera || this.of) return;
     if (this.canvas.width !== width || this.canvas.height !== height) {
       this.canvas.width = width;
       this.canvas.height = height;
@@ -574,6 +640,7 @@ export class RtcLocalVideo {
 
   /** Sends the browser's camera in place of the pushed pictures, until `stopCamera`. */
   sendCamera() {
+    if (this.of) return 0;
     const n = ++this.cameras;
     this.camera = { n, track: null };
     const camera = this.camera;
@@ -591,6 +658,7 @@ export class RtcLocalVideo {
         track.contentHint = this.track.contentHint;
         track.enabled = !this.isMuted;
         camera.track = track;
+        for (const copy of this.copies) copy.follow(track);
         return this.sender.replaceTrack(track);
       })
       .catch((e) => console.warn("viso-rtc: the camera did not open:", e));
@@ -601,13 +669,30 @@ export class RtcLocalVideo {
     if (this.camera?.n !== n) return;
     this.camera.track?.stop();
     this.camera = null;
+    for (const copy of this.copies) copy.follow(null);
     if (!this.stopped) this.sender.replaceTrack(this.track).catch(() => {});
   }
 
   setMuted(muted) {
     this.isMuted = muted;
-    this.track.enabled = !muted;
+    this.enable();
     if (this.camera?.track) this.camera.track.enabled = !muted;
+    for (const copy of this.copies) copy.enable();
+  }
+
+  setPaused(paused) {
+    this.paused = paused;
+    this.hold();
+  }
+
+  /** Holds its encodings back while it is paused, lets them go else. */
+  hold() {
+    if (this.stopped || this.peer.closed) return;
+    const parameters = this.sender.getParameters();
+    const encodings = parameters.encodings ?? [];
+    if (!encodings.length || encodings.every((e) => e.active === !this.paused)) return;
+    for (const e of encodings) e.active = !this.paused;
+    this.sender.setParameters(parameters).catch(() => {});
   }
 
   muted() {
@@ -641,6 +726,9 @@ export class RtcLocalVideo {
     this.stopped = true;
     this.camera?.track?.stop();
     this.camera = null;
+    this.followed?.stop();
+    this.followed = null;
+    this.of?.copies.delete(this);
     this.track.stop();
   }
 }

@@ -16,6 +16,21 @@ use viso_rtc::{
     RemoteVideo, State,
 };
 
+/// The codec two calls on this device send pictures in: the first of AV1
+/// and H.265 it encodes in hardware and decodes, else H.264.
+#[allow(dead_code)]
+pub fn best_codec() -> &'static str {
+    use viso_video::{Codec, Engine, support};
+    let both = |c| support(c).encode == Some(Engine::Hardware) && support(c).decode.is_some();
+    if both(Codec::Av1) {
+        "video/av1"
+    } else if both(Codec::Hevc) {
+        "video/h265"
+    } else {
+        "video/h264"
+    }
+}
+
 /// Runs `future` on this thread; `None` where it did not finish
 /// `within`.
 pub fn block_on<F: Future>(future: F, within: Duration) -> Option<F::Output> {

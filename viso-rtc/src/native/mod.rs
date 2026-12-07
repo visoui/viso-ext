@@ -30,7 +30,7 @@ use str0m::{Candidate, Event as RtcEvent, IceConnectionState, Input, Output, Rtc
 
 use crate::{
     AudioSource, Config, DataChannel, Delivery, Error, Event, IcePolicy, Message, Quality, Result,
-    State, Stats, VideoInput,
+    State, Stats, VideoCodec, VideoInput,
 };
 use candidates::Binding;
 use media::{Audio, Release};
@@ -269,6 +269,8 @@ struct Inner {
     estimate: str0m::bwe::Bitrate,
     /// What the stack reported of the call.
     reports: Reports,
+    /// The codecs this side sends pictures in, the better first.
+    encoded: Vec<VideoCodec>,
     next_key: u64,
 }
 
@@ -847,12 +849,20 @@ impl Peer {
         // it in order.
         // Opus, its sender told of loss by the other side's reports: no
         // per-packet feedback, which a voice call would pay a third more
-        // for. Pictures go as H.264, their feedback per packet steering
-        // the path's estimate, a call with them paying it; its better
-        // profiles listed first, for the other side to send those.
+        // for. Pictures go in the codecs this side decodes, the better
+        // first (H.264's better profiles first among its own), for the
+        // other side to send the best it can; their feedback per packet
+        // steers the path's estimate, a call with them paying it.
         let mut codecs = CodecConfig::empty();
         codecs.enable_opus(true, false);
-        codecs.enable_h264(true);
+        let decoded = video::decoded(&config.video_codecs);
+        for codec in &decoded {
+            match codec {
+                VideoCodec::Av1 => codecs.enable_av1(true),
+                VideoCodec::H265 => codecs.enable_h265(true),
+                VideoCodec::H264 => codecs.enable_h264(true),
+            }
+        }
         let mut params: Vec<_> = codecs
             .params()
             .iter()
@@ -864,7 +874,7 @@ impl Peer {
                 params
             })
             .collect();
-        params.sort_by_key(video::h264_rank);
+        params.sort_by_key(|p| video::rank(p, &decoded));
         let mut builder = Rtc::builder()
             .clear_extension_map()
             .set_extension(1, Extension::AudioLevel)
@@ -955,6 +965,7 @@ impl Peer {
                 lip: Lip::new(now),
                 estimate: video::FIRST_ESTIMATE,
                 reports: Reports::new(config.audio_bitrate),
+                encoded: video::encoded(&config.video_codecs),
                 next_key: 0,
             }),
         });
@@ -1161,8 +1172,13 @@ impl Peer {
         LocalAudio::add(&self.shared, source)
     }
 
-    pub(crate) fn add_video(&self, input: VideoInput) -> Result<LocalVideo> {
-        LocalVideo::add(&self.shared, input)
+    pub(crate) fn add_video(
+        &self,
+        input: VideoInput,
+        codecs: &[VideoCodec],
+        of: Option<&LocalVideo>,
+    ) -> Result<LocalVideo> {
+        LocalVideo::add(&self.shared, input, codecs, of)
     }
 
     pub(crate) fn poll_event(&self, cx: &mut Context<'_>) -> Poll<Option<Event>> {
@@ -1341,6 +1357,11 @@ impl Channel {
             }
         });
     }
+}
+
+/// Whether this side sends pictures in `codec`.
+pub(crate) fn encodable(codec: VideoCodec) -> bool {
+    !video::encoded(&[codec]).is_empty()
 }
 
 #[cfg(test)]

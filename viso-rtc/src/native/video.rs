@@ -1,7 +1,8 @@
 //! The call's pictures on the stack: its tracks negotiated as video
-//! sections, what this side codes written to the stack as H.264, what
-//! comes handed to the tracks' decoders, in step with the call's sound;
-//! and the path's estimate shared among the tracks sent.
+//! sections, what this side codes written to the stack in the best codec
+//! both sides handle, what comes handed to the tracks' decoders, in step
+//! with the call's sound; and the path's estimate shared among the tracks
+//! sent.
 
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
@@ -17,12 +18,12 @@ use str0m::media::{
     MediaTime, Mid, Pt,
 };
 use str0m::rtp::rtcp::SenderInfo;
-use viso_video::H264Profile;
+use viso_video::{Engine, H264Profile};
 
 use super::{Ids, Inner, Shared, Told};
 use crate::video::receive::{self, Incoming, ReceiveShared};
-use crate::video::send::{self, Coded, VideoShared};
-use crate::{Result, State, VideoFrame, VideoInput, VideoStats};
+use crate::video::send::{self, Coded, Format, VideoShared};
+use crate::{Result, State, VideoCodec, VideoFrame, VideoInput, VideoStats};
 
 /// What the path is taken to carry before its estimate comes.
 pub(super) const FIRST_ESTIMATE: Bitrate = Bitrate::kbps(600);
@@ -70,6 +71,8 @@ pub(super) struct Video {
     shared_out: bool,
     /// Whether this side's track on it stopped, the next offer to say so.
     stopping: bool,
+    /// The codec the other side's pictures last came in.
+    receiving: Option<VideoCodec>,
 }
 
 impl Video {
@@ -88,6 +91,7 @@ impl Video {
             remote_key: 0,
             remote_ids: Arc::default(),
             shared_out: false,
+            receiving: None,
         }
     }
 }
@@ -172,24 +176,89 @@ fn profile_of(idc: u8) -> H264Profile {
     }
 }
 
-/// The H.264 payload types a section may send on, packetized as this
-/// side does, with their profiles: in the order the other side prefers
+/// The codec of the stack's `codec`, among those pictures go in.
+fn video_codec(codec: Codec) -> Option<VideoCodec> {
+    match codec {
+        Codec::Av1 => Some(VideoCodec::Av1),
+        Codec::H265 => Some(VideoCodec::H265),
+        Codec::H264 => Some(VideoCodec::H264),
+        _ => None,
+    }
+}
+
+fn platform(codec: VideoCodec) -> viso_video::Codec {
+    match codec {
+        VideoCodec::Av1 => viso_video::Codec::Av1,
+        VideoCodec::H265 => viso_video::Codec::Hevc,
+        VideoCodec::H264 => viso_video::Codec::H264,
+    }
+}
+
+/// The codecs of `wanted` this side decodes, in its order: H.264
+/// everywhere, the others where the platform decodes them.
+pub(super) fn decoded(wanted: &[VideoCodec]) -> Vec<VideoCodec> {
+    wanted
+        .iter()
+        .copied()
+        .filter(|&c| c == VideoCodec::H264 || viso_video::support(platform(c)).decode.is_some())
+        .collect()
+}
+
+/// The codecs of `wanted` this side sends pictures in, in its order:
+/// H.264 everywhere, the others on a hardware encoder only.
+pub(super) fn encoded(wanted: &[VideoCodec]) -> Vec<VideoCodec> {
+    wanted
+        .iter()
+        .copied()
+        .filter(|&c| {
+            c == VideoCodec::H264
+                || viso_video::support(platform(c)).encode == Some(Engine::Hardware)
+        })
+        .collect()
+}
+
+/// The payload types a section may send on, with what each codes and,
+/// for H.264, its profile: of the codecs this side sends (H.264
+/// packetized as this side does), in the order the other side prefers
 /// them, which is the order a sender is to take them in (RFC 3264). An
 /// SFU drops what comes on any but the one it put first.
-fn h264_pts(rtc: &Rtc, mid: Mid) -> impl Iterator<Item = (Pt, u8)> + '_ {
+fn send_pts<'a>(
+    rtc: &'a Rtc,
+    mid: Mid,
+    encoded: &'a [VideoCodec],
+) -> impl Iterator<Item = (Pt, Format, u8)> + 'a {
     let params = rtc.codec_config().params();
     rtc.media(mid)
         .into_iter()
         .flat_map(|media| media.remote_pts())
         .filter_map(move |pt| {
             let found = params.iter().find(|p| p.pt() == *pt)?;
-            Some((*pt, profile_idc(found)?))
+            let codec = video_codec(found.spec().codec)?;
+            if !encoded.contains(&codec) {
+                return None;
+            }
+            Some(match codec {
+                VideoCodec::Av1 => (*pt, Format::Av1, 0),
+                VideoCodec::H265 => (*pt, Format::Hevc, 0),
+                VideoCodec::H264 => {
+                    let idc = profile_idc(found)?;
+                    (*pt, Format::H264(profile_of(idc)), idc)
+                }
+            })
         })
 }
 
-/// This side's H.264 payload types, as it offers and answers them: the
-/// better profiles first, for the other side to send those.
-pub(super) fn h264_rank(params: &PayloadParams) -> std::cmp::Reverse<u8> {
+/// Where `params` goes among the payload types this side offers and
+/// answers: sound first, then pictures in `order`, H.264's better
+/// profiles first among its own, for the other side to send those.
+pub(super) fn rank(params: &PayloadParams, order: &[VideoCodec]) -> (usize, std::cmp::Reverse<u8>) {
+    let at = video_codec(params.spec().codec)
+        .and_then(|c| order.iter().position(|o| *o == c))
+        .map_or(0, |at| at + 1);
+    (at, h264_rank(params))
+}
+
+fn h264_rank(params: &PayloadParams) -> std::cmp::Reverse<u8> {
     let rank = if params.spec().codec != Codec::H264 {
         0
     } else {
@@ -267,19 +336,20 @@ impl Inner {
     }
 
     /// The video codecs the call's sections carry, as media types.
-    pub(super) fn video_codecs(&mut self, codecs: &mut Vec<String>) {
-        let mids: Vec<Mid> = self
-            .video
-            .iter()
-            .filter(|v| !v.offered)
-            .filter_map(|v| v.mid)
-            .collect();
-        for mid in mids {
-            let Some(writer) = self.rtc.writer(mid) else {
-                continue;
-            };
-            if writer.payload_params().any(|p| profile_idc(p).is_some()) {
-                let codec = "video/h264".to_owned();
+    pub(super) fn video_codecs(&self, codecs: &mut Vec<String>) {
+        for video in self.video.iter().filter(|v| !v.offered && v.mid.is_some()) {
+            let sent = video
+                .local
+                .as_ref()
+                .filter(|_| video.sends)
+                .and_then(|l| l.format())
+                .map(|f| match f {
+                    Format::Av1 => VideoCodec::Av1,
+                    Format::Hevc => VideoCodec::H265,
+                    Format::H264(_) => VideoCodec::H264,
+                });
+            for codec in sent.into_iter().chain(video.receiving) {
+                let codec = codec.media_type().to_owned();
                 if !codecs.contains(&codec) {
                     codecs.push(codec);
                 }
@@ -355,7 +425,7 @@ impl Inner {
             video.remote_ids = ids;
             self.tell(Told::Video(told));
         }
-        self.set_profiles();
+        self.set_formats();
         self.allocate(None);
     }
 
@@ -399,9 +469,10 @@ impl Inner {
         }
     }
 
-    /// The profile each track this side sends is coded at: the one the
-    /// other side prefers of those its section negotiated.
-    fn set_profiles(&mut self) {
+    /// What each track this side sends is coded as: the codec, and
+    /// profile, the other side prefers of those its section negotiated
+    /// that this side sends.
+    fn set_formats(&mut self) {
         for at in 0..self.video.len() {
             let Some((mid, local)) = self.video[at]
                 .mid
@@ -413,8 +484,14 @@ impl Inner {
             if self.rtc.media(mid).is_none() {
                 continue;
             }
-            let preferred = h264_pts(&self.rtc, mid).next();
-            local.set_profile(preferred.map(|(_, idc)| profile_of(idc)));
+            let encoded: Vec<VideoCodec> = self
+                .encoded
+                .iter()
+                .copied()
+                .filter(|&c| local.allows(c))
+                .collect();
+            let preferred = send_pts(&self.rtc, mid, &encoded).next();
+            local.set_format(preferred.map(|(_, format, _)| format));
         }
     }
 
@@ -427,9 +504,19 @@ impl Inner {
         let Some(feed) = &video.feed else {
             return;
         };
+        let params = self.rtc.codec_config().params();
+        let Some(codec) = params
+            .iter()
+            .find(|p| p.pt() == data.pt)
+            .and_then(|p| video_codec(p.spec().codec))
+        else {
+            return;
+        };
+        video.receiving = Some(codec);
         let incoming = Incoming {
             ts: data.time.numer(),
             contiguous: data.contiguous && !video.gap,
+            codec: platform(codec),
             data: data.data,
             due,
         };
@@ -515,9 +602,19 @@ impl Inner {
             .filter(|(_, active)| **active)
             .map(|(v, _)| u64::from(v.wants()))
             .sum();
+        // The path kept carrying what the tracks climb at: an encoder that
+        // spends less than it is given leaves the estimate nothing to hold
+        // to, and it falls.
+        let climbs: u64 = sending
+            .iter()
+            .zip(&active)
+            .filter(|(_, active)| **active)
+            .map(|(v, _)| u64::from(v.climbs_at()))
+            .sum();
+        let floor = if climbs > 0 { climbs + sound } else { 0 };
         self.rtc
             .bwe()
-            .set_bitrate(Bitrate::ZERO, Bitrate::bps(wants.max(1) + sound));
+            .set_bitrate(Bitrate::bps(floor), Bitrate::bps(wants.max(1) + sound));
         // The tracks sending share what the sound leaves; one not sending
         // yet is told the share it would have, to begin at.
         let usable = ((self.estimate.as_f64() * HEADROOM) as u64).saturating_sub(sound);
@@ -545,17 +642,22 @@ impl Inner {
         if !video.shared_out {
             self.allocate(None);
         }
-        // The payload type of the picture's profile the other side prefers,
-        // a constrained baseline one taken for baseline.
-        let pt = h264_pts(&self.rtc, mid)
-            .find(|(_, idc)| *idc == coded.profile)
-            .map(|(pt, _)| pt);
+        // The payload type of the picture's codec the other side prefers;
+        // for H.264 of its profile, a constrained baseline one taken for
+        // baseline.
+        let pt = send_pts(&self.rtc, mid, &self.encoded)
+            .find(|(_, format, idc)| {
+                format.codec() == coded.codec
+                    && (coded.codec != viso_video::Codec::H264 || *idc == coded.profile)
+            })
+            .map(|(pt, _, _)| pt);
         let Some(writer) = self.rtc.writer(mid) else {
             return;
         };
         let Some(pt) = pt else {
             log::debug!(
-                "viso-rtc: no payload type for H.264 profile {}",
+                "viso-rtc: no payload type for {:?} (profile {})",
+                coded.codec,
                 coded.profile
             );
             return;
@@ -589,7 +691,7 @@ impl Inner {
                 key
             }
         };
-        self.set_profiles();
+        self.set_formats();
         self.allocate(None);
         key
     }
@@ -649,8 +751,16 @@ pub(crate) struct LocalVideo {
 }
 
 impl LocalVideo {
-    pub(super) fn add(call: &Arc<Shared>, input: VideoInput) -> Result<LocalVideo> {
-        let shared = VideoShared::new(input, LEAST_VIDEO);
+    /// A track of `input`'s pictures, in one of `codecs` (the call's
+    /// where empty); `of`'s pictures where it is a copy of that.
+    pub(super) fn add(
+        call: &Arc<Shared>,
+        input: VideoInput,
+        codecs: &[VideoCodec],
+        of: Option<&LocalVideo>,
+    ) -> Result<LocalVideo> {
+        let input = of.map_or(input, |of| of.shared.input);
+        let shared = VideoShared::new(input, LEAST_VIDEO, codecs);
         let key = call.act(|inner| {
             inner.open()?;
             Ok(inner.add_local_video(shared.clone()))
@@ -672,6 +782,9 @@ impl LocalVideo {
         if let Err(error) = spawned {
             shared.end();
             return Err(crate::Error::Video(error.to_string()));
+        }
+        if let Some(of) = of {
+            of.shared.copy_to(&shared);
         }
         Ok(LocalVideo {
             call: weak,
@@ -696,6 +809,19 @@ impl LocalVideo {
 
     pub(crate) fn is_muted(&self) -> bool {
         self.shared.muted.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_paused(&self, paused: bool) {
+        let was = self.shared.paused.swap(paused, Ordering::Relaxed);
+        if was != paused {
+            // What comes after a pause begins anew.
+            if !paused {
+                self.shared.keyframe.store(true, Ordering::Relaxed);
+            }
+            if let Some(call) = self.call.upgrade() {
+                call.act(|inner| inner.allocate(None));
+            }
+        }
     }
 
     pub(crate) fn stats(&self) -> VideoStats {

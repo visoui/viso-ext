@@ -270,6 +270,13 @@ impl LocalVideo {
         self.video.is_muted()
     }
 
+    /// Holds its pictures back, or lets them go again: paused, it codes
+    /// and sends none, and takes no share of the path, the other side not
+    /// told; what a server that forwards it asks while none takes it.
+    pub fn set_paused(&self, paused: bool) {
+        self.video.set_paused(paused);
+    }
+
     /// What it sent so far, and how.
     pub fn stats(&self) -> VideoStats {
         self.video.stats()

@@ -1,5 +1,5 @@
 //! A remote track's pictures: what comes on its section decoded by the
-//! platform's H.264 decoder on a thread of the track's own, a loss waited
+//! platform's decoder for its codec on a thread of the track's own, a loss waited
 //! out until a keyframe the other side is asked for, and each picture
 //! held until the call's sound catches up with it.
 
@@ -36,7 +36,8 @@ pub(crate) struct Incoming {
     pub(crate) ts: u64,
     /// Whether it follows the last with nothing lost between.
     pub(crate) contiguous: bool,
-    /// Its NAL units, in Annex B.
+    /// Its codec, and its NAL units in Annex B, or AV1's OBUs.
+    pub(crate) codec: Codec,
     pub(crate) data: Arc<[u8]>,
     /// When it is shown, for the call's sound; at once where `None`.
     pub(crate) due: Option<Instant>,
@@ -206,7 +207,9 @@ struct Coder {
 struct Receiving<A> {
     shared: Arc<ReceiveShared>,
     coder: Option<Coder>,
-    /// The parameter sets last come.
+    /// The codec frames last came in, and the parameter sets last come
+    /// in it.
+    codec: Option<Codec>,
     sets: Option<ParameterSets>,
     /// Whether frames are passed over until a keyframe.
     waiting: bool,
@@ -229,6 +232,7 @@ pub(crate) fn run(shared: Arc<ReceiveShared>, incoming: Receiver<Incoming>, ask:
     let mut receiving = Receiving {
         shared,
         coder: None,
+        codec: None,
         sets: None,
         waiting: true,
         asked: None,
@@ -281,15 +285,28 @@ impl<A: FnMut()> Receiving<A> {
     }
 
     fn take(&mut self, frame: Incoming) {
+        let codec = frame.codec;
         if !frame.contiguous {
             self.waiting = true;
         }
-        if let Some(sets) = ParameterSets::from_annex_b(Codec::H264, &frame.data) {
+        // A stream in another codec begins again at its keyframe.
+        if self.codec.replace(codec).is_some_and(|was| was != codec) {
+            self.sets = None;
+            self.waiting = true;
+        }
+        let sets = match codec {
+            Codec::Av1 => ParameterSets::from_obus(&frame.data),
+            _ => ParameterSets::from_annex_b(codec, &frame.data),
+        };
+        if let Some(sets) = sets {
             self.sets = Some(sets);
         }
         let first = *self.first.get_or_insert(frame.ts);
         let pts = Duration::from_micros(frame.ts.wrapping_sub(first) * 100 / 9);
-        let packet = Packet::from_annex_b(Codec::H264, &frame.data, pts);
+        let packet = match codec {
+            Codec::Av1 => Packet::from_obus(&frame.data, pts),
+            _ => Packet::from_annex_b(codec, &frame.data, pts),
+        };
         if self.waiting && !packet.keyframe {
             self.pass_over();
             return;
@@ -302,8 +319,8 @@ impl<A: FnMut()> Receiving<A> {
         if self.coder.as_ref().is_none_or(|c| c.sets != sets) {
             self.coder = None;
             self.dues.clear();
-            let decoder = StreamFormat::from_parameter_sets(Codec::H264, sets.clone())
-                .and_then(StreamDecoder::new);
+            let decoder =
+                StreamFormat::from_parameter_sets(codec, sets.clone()).and_then(StreamDecoder::new);
             match decoder {
                 Ok(decoder) => self.coder = Some(Coder { decoder, sets }),
                 Err(error) => {
