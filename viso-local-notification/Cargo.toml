@@ -27,7 +27,8 @@ desktop = ["dep:zbus"]
 [dependencies]
 viso-common.workspace = true
 
-# UserNotifications, with a delegate the crate defines.
+# UserNotifications, with a delegate the crate defines and a response
+# method it adds to whichever delegate the center has.
 [target.'cfg(target_vendor = "apple")'.dependencies]
 objc2.workspace = true
 block2.workspace = true
@@ -37,15 +38,20 @@ objc2-foundation = { workspace = true, features = [
     "NSBundle",
     "NSError",
     "NSObject",
+    "NSSet",
     "NSString",
 ] }
 objc2-user-notifications = { workspace = true, features = [
     "block2",
     "UNError",
     "UNNotification",
+    "UNNotificationAction",
+    "UNNotificationCategory",
     "UNNotificationContent",
     "UNNotificationRequest",
+    "UNNotificationResponse",
     "UNNotificationSettings",
+    "UNNotificationSound",
     "UNNotificationTrigger",
     "UNUserNotificationCenter",
 ] }
@@ -60,10 +66,13 @@ viso-android-env.workspace = true
 [target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))'.dependencies]
 zbus = { workspace = true, optional = true, features = ["async-io", "blocking-api"] }
 
-# A tray icon's balloon, which Windows 10 and later show as a toast.
+# A tray icon's balloon, which Windows 10 and later show as a toast, on a
+# window of the crate's class that hears its clicks.
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { workspace = true, features = [
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
@@ -75,7 +84,10 @@ wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
 web-sys = { version = "0.3", features = [
     "DomException",
+    "Event",
+    "EventTarget",
     "Notification",
     "NotificationOptions",
     "NotificationPermission",
+    "Window",
 ] }

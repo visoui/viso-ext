@@ -4,6 +4,7 @@ use std::fmt;
 
 use viso_common::Reply;
 
+use crate::feed::{Responses, SYSTEM};
 use crate::mock::Mock;
 use crate::os;
 use crate::{Notification, PermissionState};
@@ -81,6 +82,26 @@ impl Notifier {
         match &self.backend {
             Backend::System(system) => system.request_permission(),
             Backend::Mock(mock) => mock.request_permission(),
+        }
+    }
+
+    /// What the user does with the app's notifications from now on (opens
+    /// one, chooses one of its actions, dismisses it), and what they did
+    /// while no stream was held: the notification that launched the app,
+    /// say. The system's responses are the app's, whichever notifier
+    /// showed the notification.
+    pub fn responses(&self) -> Responses {
+        self.responses_with_prefix("")
+    }
+
+    /// The responses to the notifications whose ids start with `prefix`
+    /// alone: those of a library showing notifications under ids of its
+    /// own. A response is kept for the next stream while no stream taking
+    /// it is held, so such a stream leaves the app's own waiting for it.
+    pub fn responses_with_prefix(&self, prefix: &str) -> Responses {
+        match &self.backend {
+            Backend::System(_) => SYSTEM.stream(prefix),
+            Backend::Mock(mock) => mock.responses(prefix),
         }
     }
 }
