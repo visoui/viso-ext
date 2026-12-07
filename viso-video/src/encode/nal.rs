@@ -8,7 +8,8 @@ use viso_media::Transfer;
 use crate::Codec;
 
 /// A stream's parameter sets: HEVC's video parameter set, then the sequence
-/// and picture ones, each one NAL unit without framing.
+/// and picture ones, each one NAL unit without framing. An AV1 stream's is
+/// its sequence header OBU (with its size), in `sps`, the others empty.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ParameterSets {
     pub vps: Option<Vec<u8>>,
@@ -22,6 +23,16 @@ impl ParameterSets {
     /// the codec needs are there: the SPS and PPS, and HEVC's VPS.
     pub fn from_annex_b(codec: Codec, data: &[u8]) -> Option<ParameterSets> {
         parameter_sets(codec, split_annex_b(data))
+    }
+
+    /// The sequence header an AV1 temporal unit `data` holds, where it
+    /// does.
+    pub fn from_obus(data: &[u8]) -> Option<ParameterSets> {
+        Some(ParameterSets {
+            vps: None,
+            sps: super::obu::sequence_header(data)?,
+            pps: Vec::new(),
+        })
     }
 }
 
@@ -172,13 +183,18 @@ fn rbsp(unit: &[u8]) -> Vec<u8> {
 
 /// A reader of a bitstream's bits and Exp-Golomb codes; `None` past its
 /// end.
-struct Bits<'a> {
+/// A reader of bits, the first of each byte its highest.
+pub struct Bits<'a> {
     data: &'a [u8],
     at: usize,
 }
 
 impl Bits<'_> {
-    fn bit(&mut self) -> Option<u32> {
+    pub fn new(data: &[u8]) -> Bits<'_> {
+        Bits { data, at: 0 }
+    }
+
+    pub fn bit(&mut self) -> Option<u32> {
         let byte = self.data.get(self.at / 8)?;
         let shift = 7 - self.at % 8;
         self.at += 1;
@@ -186,20 +202,20 @@ impl Bits<'_> {
     }
 
     /// `n` bits, at most 32, the first the highest.
-    fn bits(&mut self, n: u32) -> Option<u32> {
+    pub fn bits(&mut self, n: u32) -> Option<u32> {
         (0..n).try_fold(0u32, |v, _| Some((v << 1) | self.bit()?))
     }
 
-    fn skip(&mut self, n: usize) -> Option<()> {
+    pub fn skip(&mut self, n: usize) -> Option<()> {
         self.at += n;
         (self.at <= self.data.len() * 8).then_some(())
     }
 
-    fn flag(&mut self) -> Option<bool> {
+    pub fn flag(&mut self) -> Option<bool> {
         Some(self.bit()? == 1)
     }
 
-    fn ue(&mut self) -> Option<u32> {
+    pub fn ue(&mut self) -> Option<u32> {
         let mut zeros = 0;
         while self.bit()? == 0 {
             zeros += 1;
@@ -272,8 +288,12 @@ pub struct Sequence {
 }
 
 /// What the sequence parameter set `sps` (a NAL unit of `codec`, without
-/// framing) says; `None` where it is not one or does not parse.
+/// framing; AV1's sequence header OBU) says; `None` where it is not one or
+/// does not parse.
 pub fn sequence(codec: Codec, sps: &[u8]) -> Option<Sequence> {
+    if codec == Codec::Av1 {
+        return super::obu::sequence(sps);
+    }
     let rbsp = rbsp(sps);
     match codec {
         Codec::H264 if unit_type(codec, sps) == 7 => avc_sequence(&rbsp),

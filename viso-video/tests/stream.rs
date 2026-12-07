@@ -302,7 +302,13 @@ fn a_lost_picture_fails_at_most_until_the_next_keyframe() {
             }
             take_frames(&mut d, &mut seen, 0);
         }
-        take_frames(&mut d, &mut seen, 25);
+        // Until the last picture is out: the pictures broken by the loss
+        // may come out too, unreadable, so their count says nothing.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !seen.iter().any(|f| f.0 == Some(29)) && Instant::now() < deadline {
+            let want = seen.len() + 1;
+            take_frames(&mut d, &mut seen, want);
+        }
         let shown: Vec<u32> = seen.iter().filter_map(|f| f.0).collect();
         // Every picture before the loss and from the next keyframe on is
         // there, whole; between, the decoder may refuse or show what it
@@ -432,4 +438,142 @@ fn round_trip_latency_at_1080p() {
             per(decoding)
         );
     }
+}
+
+/// The temporal units of an AV1 stream in OBUs, as `ffmpeg -f obu` writes
+/// one: each begins at a temporal delimiter.
+fn temporal_units(data: &[u8]) -> Vec<&[u8]> {
+    let mut starts = Vec::new();
+    let mut at = 0;
+    while at < data.len() {
+        let header = data[at];
+        let head = if header & 0x04 != 0 { 2 } else { 1 };
+        let (mut size, mut n, mut shift) = (0usize, 0, 0);
+        while data[at + head + n] & 0x80 != 0 {
+            size |= usize::from(data[at + head + n] & 0x7f) << shift;
+            shift += 7;
+            n += 1;
+        }
+        size |= usize::from(data[at + head + n]) << shift;
+        if (header >> 3) & 0x0f == 2 {
+            starts.push(at);
+        }
+        at += head + n + 1 + size;
+    }
+    starts.push(data.len());
+    starts.windows(2).map(|w| &data[w[0]..w[1]]).collect()
+}
+
+#[test]
+fn an_av1_stream_decodes_where_the_platform_does() {
+    if viso_video::support(Codec::Av1).decode.is_none() {
+        eprintln!("no AV1 decoder here; skipped");
+        return;
+    }
+    // Twelve 192×108 pictures of SVT-AV1, a key frame each six.
+    let data = include_bytes!("data/testsrc-192x108.obu");
+    let units = temporal_units(data);
+    assert_eq!(units.len(), 12);
+    let packets: Vec<Packet> = units
+        .iter()
+        .enumerate()
+        .map(|(i, u)| Packet::from_obus(u, pts(i as u32, 30.0)))
+        .collect();
+    let keys: Vec<usize> = (0..12).filter(|&i| packets[i].keyframe).collect();
+    assert_eq!(keys, [0, 6]);
+    let sets = ParameterSets::from_obus(&packets[0].data).expect("a sequence header");
+    let format = StreamFormat::from_parameter_sets(Codec::Av1, sets).unwrap();
+    assert_eq!((format.width, format.height), (192, 108));
+    let mut decoder = StreamDecoder::new(format).unwrap();
+    let mut shown = Vec::new();
+    for packet in &packets {
+        decoder.push(packet).unwrap();
+        while let Some(frame) = decoder.wait_frame(Duration::from_millis(500)).unwrap() {
+            let p = frame.picture;
+            let lit = p.y[..p.width as usize].iter().any(|&v| v > 100);
+            shown.push((frame.pts, p.width, p.height, lit));
+            if shown.len() == packets.len() {
+                break;
+            }
+        }
+    }
+    assert_eq!(shown.len(), 12, "{shown:?}");
+    for (i, (pts_shown, w, h, lit)) in shown.iter().enumerate() {
+        assert_eq!(*pts_shown, pts(i as u32, 30.0));
+        assert_eq!((*w, *h), (192, 108));
+        assert!(*lit, "picture {i} is dark");
+    }
+}
+
+#[test]
+fn an_av1_stream_codes_and_decodes_where_the_platform_does() {
+    let support = viso_video::support(Codec::Av1);
+    if support.encode.is_none() {
+        eprintln!("no AV1 encoder here; skipped");
+        return;
+    }
+    let (w, h, frames) = (320u32, 192u32, 30u32);
+    let config = EncoderConfig::new(w, h, 30.0)
+        .codec(Codec::Av1)
+        .keyframe_interval(10)
+        .realtime(true)
+        .bitrate(2_000_000);
+    let mut stream = StreamEncoder::new(config).expect("the encoder support reports");
+    let (mut y, mut uv) = (Vec::new(), Vec::new());
+    let mut packets = Vec::new();
+    for i in 0..frames {
+        mock::planes(i, w, h, false, &mut y, &mut uv);
+        let picture = Picture::Nv12(mock::picture(w, h, false, Transfer::Sdr, &y, &uv));
+        // A keyframe asked for, and the bitrate changed, mid-stream.
+        if i == 15 {
+            stream.push_keyframe(picture, pts(i, 30.0)).unwrap();
+        } else {
+            stream.push(picture, pts(i, 30.0)).unwrap();
+        }
+        if i == 20 {
+            stream.set_bitrate(1_500_000).unwrap();
+        }
+        while let Some(p) = stream.next_packet().unwrap() {
+            packets.push(p);
+        }
+    }
+    stream.flush().unwrap();
+    while let Some(p) = stream.next_packet().unwrap() {
+        packets.push(p);
+    }
+    assert_eq!(packets.len(), frames as usize);
+    let sets = stream
+        .parameter_sets()
+        .expect("the stream's sequence header");
+    assert!(sets.vps.is_none() && sets.pps.is_empty());
+    assert!(packets[0].keyframe && packets[15].keyframe);
+    for (i, p) in packets.iter().enumerate() {
+        // OBUs with their sizes, no temporal delimiter first, each keyframe
+        // led by the sequence header.
+        assert_eq!(p.data[0] & 0x82, 0x02, "packet {i}");
+        assert_ne!((p.data[0] >> 3) & 0x0f, 2, "packet {i}");
+        if p.keyframe {
+            assert_eq!((p.data[0] >> 3) & 0x0f, 1, "packet {i}");
+            assert_eq!(ParameterSets::from_obus(&p.data).as_ref(), Some(&sets));
+        }
+    }
+    let format = StreamFormat::from_parameter_sets(Codec::Av1, sets).unwrap();
+    assert_eq!((format.width, format.height), (w, h));
+    if support.decode.is_none() {
+        eprintln!("no AV1 decoder here; decoding skipped");
+        return;
+    }
+    let mut d = StreamDecoder::new(format).unwrap();
+    let mut seen = Vec::new();
+    for p in &packets {
+        d.push(p).unwrap();
+        take_frames(&mut d, &mut seen, 0);
+    }
+    take_frames(&mut d, &mut seen, packets.len());
+    let near = seen.len() == packets.len()
+        && seen.iter().enumerate().all(|(i, a)| {
+            let i = i as u32;
+            a.0 == Some(i) && a.1.abs_diff(pts(i, 30.0)) < Duration::from_millis(1) && a.2 == (w, h)
+        });
+    assert!(near, "{seen:?}");
 }

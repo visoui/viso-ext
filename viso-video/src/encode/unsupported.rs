@@ -40,3 +40,8 @@ impl Encoder {
         match *self {}
     }
 }
+
+/// Where this device codes `codec`'s streams: nowhere.
+pub(crate) fn probe(_: crate::Codec) -> Option<crate::Engine> {
+    None
+}

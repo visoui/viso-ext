@@ -2,21 +2,24 @@
 //! platform ranks first for the codec (its hardware one where it has one),
 //! fed semi-planar 4:2:0 — NV12, or P010 for a 10-bit stream — and drained
 //! of an Annex B stream whose configuration buffer holds the parameter
-//! sets. BGRA pictures are converted to NV12 on this side first. The
-//! bitrate changes on the running codec (`video-bitrate`); its frame rate
-//! is fixed when it starts, its rate control following the pictures'
-//! times.
+//! sets, or of AV1 temporal units whose sequence header comes in the
+//! configuration buffer, in band, or both. BGRA pictures are converted to
+//! NV12 on this side first. The bitrate changes on the running codec
+//! (`video-bitrate`); its frame rate is fixed when it starts, its rate
+//! control following the pictures' times.
 
 use std::collections::VecDeque;
-use std::ffi::{CStr, c_char, c_int, c_void};
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::ptr;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use viso_media::Transfer;
 
 use super::nal::{self, ParameterSets};
+use super::obu;
 use super::{EncoderConfig, H264Profile, Packet, Picture};
-use crate::{Codec, VideoError};
+use crate::{Codec, Engine, VideoError};
 
 #[repr(C)]
 struct AMediaCodec {
@@ -69,6 +72,8 @@ const AVC_HIGH: i32 = 0x08;
 const HEVC_MAIN: i32 = 0x1;
 const HEVC_MAIN_10: i32 = 0x2;
 const HEVC_MAIN_10_HDR10: i32 = 0x1000;
+/// `MediaCodecInfo.CodecProfileLevel`: AV1 Main, 8-bit.
+const AV1_MAIN_8: i32 = 0x1;
 
 /// `MediaCodecInfo.EncoderCapabilities` bitrate modes.
 const BITRATE_VBR: i32 = 1;
@@ -139,24 +144,43 @@ unsafe extern "C" {
 fn level(c: &EncoderConfig) -> i32 {
     let (w, h, fps) = (f64::from(c.width), f64::from(c.height), c.frame_rate);
     let kbps = f64::from(c.bitrate) / 1000.0;
-    if c.codec == Codec::Hevc {
-        // Main tier, 3.1 up: luma samples a picture and a second, kbit/s.
-        const LEVELS: [(i32, f64, f64, f64); 9] = [
-            (0x100, 983_040.0, 33_177_600.0, 10_000.0),
-            (0x400, 2_228_224.0, 66_846_720.0, 12_000.0),
-            (0x1000, 2_228_224.0, 133_693_440.0, 20_000.0),
-            (0x4000, 8_912_896.0, 267_386_880.0, 25_000.0),
-            (0x10000, 8_912_896.0, 534_773_760.0, 40_000.0),
-            (0x40000, 8_912_896.0, 1_069_547_520.0, 60_000.0),
-            (0x100000, 35_651_584.0, 1_069_547_520.0, 60_000.0),
-            (0x400000, 35_651_584.0, 2_139_095_040.0, 120_000.0),
-            (0x1000000, 35_651_584.0, 4_278_190_080.0, 240_000.0),
-        ];
+    // Main tier, 3.1 up: luma samples a picture and a second, kbit/s.
+    const HEVC: [(i32, f64, f64, f64); 9] = [
+        (0x100, 983_040.0, 33_177_600.0, 10_000.0),
+        (0x400, 2_228_224.0, 66_846_720.0, 12_000.0),
+        (0x1000, 2_228_224.0, 133_693_440.0, 20_000.0),
+        (0x4000, 8_912_896.0, 267_386_880.0, 25_000.0),
+        (0x10000, 8_912_896.0, 534_773_760.0, 40_000.0),
+        (0x40000, 8_912_896.0, 1_069_547_520.0, 60_000.0),
+        (0x100000, 35_651_584.0, 1_069_547_520.0, 60_000.0),
+        (0x400000, 35_651_584.0, 2_139_095_040.0, 120_000.0),
+        (0x1000000, 35_651_584.0, 4_278_190_080.0, 240_000.0),
+    ];
+    // Main tier, 3.1 up (3.2, 3.3, 4.2 and 4.3 are not defined; 5.3 and
+    // 6.3 differ only in their decode rates): luma samples a picture and a
+    // second shown, kbit/s.
+    const AV1: [(i32, f64, f64, f64); 9] = [
+        (0x20, 1_065_024.0, 31_950_720.0, 10_000.0),
+        (0x100, 2_359_296.0, 70_778_880.0, 12_000.0),
+        (0x200, 2_359_296.0, 141_557_760.0, 20_000.0),
+        (0x1000, 8_912_896.0, 267_386_880.0, 30_000.0),
+        (0x2000, 8_912_896.0, 534_773_760.0, 40_000.0),
+        (0x4000, 8_912_896.0, 1_069_547_520.0, 60_000.0),
+        (0x10000, 35_651_584.0, 1_069_547_520.0, 60_000.0),
+        (0x20000, 35_651_584.0, 2_139_095_040.0, 100_000.0),
+        (0x40000, 35_651_584.0, 4_278_190_080.0, 160_000.0),
+    ];
+    let by_samples = |levels: &[(i32, f64, f64, f64); 9]| {
         let samples = w * h;
-        return LEVELS
+        levels
             .iter()
             .find(|l| samples <= l.1 && samples * fps <= l.2 && kbps <= l.3)
-            .map_or(LEVELS[8].0, |l| l.0);
+            .map_or(levels[8].0, |l| l.0)
+    };
+    match c.codec {
+        Codec::Hevc => return by_samples(&HEVC),
+        Codec::Av1 => return by_samples(&AV1),
+        _ => {}
     }
     // 3.1 up: macroblocks a second and a picture, kbit/s (High allows a
     // quarter more).
@@ -217,12 +241,112 @@ impl Drop for Format {
     }
 }
 
+/// The MIME type of `codec`'s streams, of those this side codes.
+fn mime(codec: Codec) -> Option<&'static CStr> {
+    match codec {
+        Codec::H264 => Some(c"video/avc"),
+        Codec::Hevc => Some(c"video/hevc"),
+        Codec::Av1 => Some(c"video/av01"),
+        _ => None,
+    }
+}
+
+/// Where this device codes `codec`'s streams: on the encoder
+/// `createEncoderByType` picks, as [`Encoder::new`] does.
+pub(crate) fn probe(codec: Codec) -> Option<Engine> {
+    let mime = mime(codec)?;
+    crate::binder::start_pool();
+    // SAFETY: the encoder is made for a NUL-terminated MIME type, asked its
+    // name, and deleted once, never configured.
+    unsafe {
+        let made = AMediaCodec_createEncoderByType(mime.as_ptr());
+        if made.is_null() {
+            return None;
+        }
+        let engine = engine(made);
+        AMediaCodec_delete(made);
+        Some(engine)
+    }
+}
+
+/// A symbol of the NDK's media library newer than the lowest API level
+/// this side runs on, found at run time; null where the platform lacks it.
+fn symbol(name: &CStr) -> *mut c_void {
+    static LIBRARY: OnceLock<usize> = OnceLock::new();
+    let library = *LIBRARY.get_or_init(|| {
+        // SAFETY: the library this side links, opened again by a
+        // NUL-terminated name and never closed.
+        unsafe { libc::dlopen(c"libmediandk.so".as_ptr(), libc::RTLD_NOW) as usize }
+    });
+    if library == 0 {
+        return ptr::null_mut();
+    }
+    // SAFETY: a lookup by a NUL-terminated name in the library held open.
+    unsafe { libc::dlsym(library as *mut c_void, name.as_ptr()) }
+}
+
+/// The name of the component `codec` is (Android 9 on).
+fn name(codec: *mut AMediaCodec) -> Option<CString> {
+    type GetName = unsafe extern "C" fn(*mut AMediaCodec, *mut *mut c_char) -> MediaStatus;
+    type ReleaseName = unsafe extern "C" fn(*mut AMediaCodec, *mut c_char);
+    let (get, release) = (
+        symbol(c"AMediaCodec_getName"),
+        symbol(c"AMediaCodec_releaseName"),
+    );
+    if get.is_null() || release.is_null() {
+        return None;
+    }
+    // SAFETY: the symbols have the C signatures of the platform's header;
+    // the name the codec gives is copied, then handed back to it once.
+    unsafe {
+        let get = std::mem::transmute::<*mut c_void, GetName>(get);
+        let release = std::mem::transmute::<*mut c_void, ReleaseName>(release);
+        let mut name = ptr::null_mut();
+        if get(codec, &mut name) != AMEDIA_OK || name.is_null() {
+            return None;
+        }
+        let owned = CStr::from_ptr(name).to_owned();
+        release(codec, name);
+        Some(owned)
+    }
+}
+
+/// Whether the codec named `name` is a software one by its name: the
+/// platform's own, a vendor's marked so, or one named outside the vendors'
+/// `OMX.` and `c2.` (ChromeOS's `arc.` codecs aside).
+fn software_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    if name.starts_with("arc.") {
+        return false;
+    }
+    ["omx.google.", "omx.ffmpeg.", "c2.android.", "c2.google."]
+        .iter()
+        .any(|p| name.starts_with(p))
+        || (name.starts_with("omx.sec.") && name.contains(".sw."))
+        || name == "omx.qcom.video.decoder.hevcswvdec"
+        || !(name.starts_with("omx.") || name.starts_with("c2."))
+}
+
+/// Where `codec` works, as its name says; software where it cannot be
+/// named (before Android 9).
+fn engine(codec: *mut AMediaCodec) -> Engine {
+    match name(codec) {
+        Some(name) if !software_name(&name.to_string_lossy()) => Engine::Hardware,
+        _ => Engine::Software,
+    }
+}
+
 pub struct Encoder {
     config: EncoderConfig,
     /// The codec, made at the first picture after the last stream ended.
     codec: *mut AMediaCodec,
+    /// The parameter sets; for AV1 the last sequence header the codec gave,
+    /// which leads each keyframe that comes without one.
     sets: Option<ParameterSets>,
     packets: VecDeque<Packet>,
+    /// The times of the pictures queued and not yet out, as given: the
+    /// codec keeps whole microseconds.
+    times: VecDeque<Duration>,
     /// A BGRA picture's planes, converted here.
     scratch: (Vec<u8>, Vec<u8>),
 }
@@ -247,6 +371,7 @@ impl Encoder {
             codec: ptr::null_mut(),
             sets: None,
             packets: VecDeque::new(),
+            times: VecDeque::new(),
             scratch: (Vec::new(), Vec::new()),
         };
         // Opened now, so a platform without the codec says so at once.
@@ -256,10 +381,7 @@ impl Encoder {
 
     fn open(&mut self) -> Result<(), VideoError> {
         let c = self.config;
-        let mime = match c.codec {
-            Codec::Hevc => c"video/hevc",
-            _ => c"video/avc",
-        };
+        let mime = mime(c.codec).ok_or(VideoError::Unsupported)?;
         // SAFETY: the codec is made from a NUL-terminated MIME type and
         // configured from a format that lives across the call.
         unsafe {
@@ -299,6 +421,7 @@ impl Encoder {
                 (Codec::Hevc, true, Transfer::Pq) => HEVC_MAIN_10_HDR10,
                 (Codec::Hevc, true, _) => HEVC_MAIN_10,
                 (Codec::Hevc, false, _) => HEVC_MAIN,
+                (Codec::Av1, ..) => AV1_MAIN_8,
                 _ => match c.profile {
                     H264Profile::ConstrainedBaseline => AVC_CONSTRAINED_BASELINE,
                     H264Profile::Main => AVC_MAIN,
@@ -331,6 +454,7 @@ impl Encoder {
                     c"profile",
                     match (c.codec, c.profile) {
                         (Codec::Hevc, _) => HEVC_MAIN,
+                        (Codec::Av1, _) => AV1_MAIN_8,
                         (_, H264Profile::ConstrainedBaseline) => AVC_BASELINE,
                         (_, H264Profile::Main) => AVC_MAIN,
                         (_, H264Profile::High) => AVC_HIGH,
@@ -447,6 +571,7 @@ impl Encoder {
                 AMediaCodec_queueInputBuffer(self.codec, index, 0, size, pts.as_micros() as u64, 0),
             )?;
         }
+        self.times.push_back(pts);
         self.drain(0)?;
         Ok(())
     }
@@ -523,30 +648,101 @@ impl Encoder {
                 AMediaCodec_releaseOutputBuffer(self.codec, index, false);
                 bytes
             };
-            let codec = self.config.codec;
-            let units = nal::split_annex_b(&bytes);
-            if let Some(sets) = nal::parameter_sets(codec, units.iter().copied()) {
-                self.sets.get_or_insert(sets);
-            }
-            if info.flags & BUFFER_FLAG_CODEC_CONFIG == 0 && !units.is_empty() {
-                let data = nal::length_prefixed(
-                    units
-                        .iter()
-                        .copied()
-                        .filter(|u| !nal::is_parameter_set(codec, u)),
-                );
-                if !data.is_empty() {
-                    self.packets.push_back(Packet {
-                        data,
-                        pts: Duration::from_micros(info.presentation_time_us.max(0) as u64),
-                        keyframe: info.flags & BUFFER_FLAG_KEY_FRAME != 0
-                            || units.iter().any(|u| nal::is_key(codec, u)),
-                    });
-                }
+            if self.config.codec == Codec::Av1 {
+                self.take_obus(&bytes, &info);
+            } else {
+                self.take_units(&bytes, &info);
             }
             if info.flags & BUFFER_FLAG_END_OF_STREAM != 0 {
                 return Ok(true);
             }
+        }
+    }
+
+    /// Takes an H.264 or HEVC output buffer: its parameter sets kept, a
+    /// picture's other units queued as a packet.
+    fn take_units(&mut self, bytes: &[u8], info: &AMediaCodecBufferInfo) {
+        let codec = self.config.codec;
+        let units = nal::split_annex_b(bytes);
+        if let Some(sets) = nal::parameter_sets(codec, units.iter().copied()) {
+            self.sets.get_or_insert(sets);
+        }
+        if info.flags & BUFFER_FLAG_CODEC_CONFIG != 0 || units.is_empty() {
+            return;
+        }
+        let data = nal::length_prefixed(
+            units
+                .iter()
+                .copied()
+                .filter(|u| !nal::is_parameter_set(codec, u)),
+        );
+        if !data.is_empty() {
+            let pts = self.time(info.presentation_time_us);
+            self.packets.push_back(Packet {
+                data,
+                pts,
+                keyframe: info.flags & BUFFER_FLAG_KEY_FRAME != 0
+                    || units.iter().any(|u| nal::is_key(codec, u)),
+            });
+        }
+    }
+
+    /// Takes an AV1 output buffer: a configuration's sequence header kept
+    /// (an `av1C` record's OBUs four bytes in, or bare OBUs), a picture's
+    /// temporal unit queued without its delimiter, a keyframe's led by the
+    /// sequence header where it came without one.
+    fn take_obus(&mut self, bytes: &[u8], info: &AMediaCodecBufferInfo) {
+        if info.flags & BUFFER_FLAG_CODEC_CONFIG != 0 {
+            let obus = if bytes.first().is_some_and(|b| b & 0x80 != 0) {
+                bytes.get(4..).unwrap_or_default()
+            } else {
+                bytes
+            };
+            if let Some(sets) = ParameterSets::from_obus(obus) {
+                self.sets = Some(sets);
+            }
+            return;
+        }
+        let mut data = obu::temporal_unit(bytes);
+        if data.is_empty() {
+            return;
+        }
+        let flagged = info.flags & BUFFER_FLAG_KEY_FRAME != 0;
+        match ParameterSets::from_obus(&data) {
+            Some(sets) => self.sets = Some(sets),
+            None => {
+                if let Some(sets) = &self.sets {
+                    let mut led = sets.sps.clone();
+                    led.extend_from_slice(&data);
+                    if flagged || obu::is_key(&led) {
+                        data = led;
+                    }
+                }
+            }
+        }
+        let pts = self.time(info.presentation_time_us);
+        self.packets.push_back(Packet {
+            keyframe: flagged || obu::is_key(&data),
+            data,
+            pts,
+        });
+    }
+
+    /// The time the picture coded at `us` microseconds was queued at: the
+    /// one given, the pictures queued before it and not out (dropped by the
+    /// rate control) forgotten; the codec's own where none matches.
+    fn time(&mut self, us: i64) -> Duration {
+        let coded = Duration::from_micros(us.max(0) as u64);
+        match self
+            .times
+            .iter()
+            .position(|t| t.as_micros() == coded.as_micros())
+        {
+            Some(i) => {
+                self.times.drain(..i);
+                self.times.pop_front().unwrap_or(coded)
+            }
+            None => coded,
         }
     }
 
@@ -599,11 +795,93 @@ impl Encoder {
             AMediaCodec_delete(self.codec);
         }
         self.codec = ptr::null_mut();
+        self.times.clear();
     }
 }
 
 impl Drop for Encoder {
     fn drop(&mut self) {
         self.close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The temporal units of SVT-AV1's twelve 192×108 pictures, each led by
+    /// its temporal delimiter.
+    fn units() -> Vec<Vec<u8>> {
+        let data = include_bytes!("../../tests/data/testsrc-192x108.obu");
+        let mut units: Vec<Vec<u8>> = Vec::new();
+        for o in obu::obus(data) {
+            if o.kind == obu::TEMPORAL_DELIMITER {
+                units.push(Vec::new());
+            }
+            obu::put(units.last_mut().unwrap(), &o);
+        }
+        units
+    }
+
+    fn encoder() -> Encoder {
+        Encoder {
+            config: EncoderConfig::new(192, 108, 30.0).codec(Codec::Av1),
+            codec: ptr::null_mut(),
+            sets: None,
+            packets: VecDeque::new(),
+            times: VecDeque::new(),
+            scratch: (Vec::new(), Vec::new()),
+        }
+    }
+
+    fn info(flags: u32, us: i64) -> AMediaCodecBufferInfo {
+        AMediaCodecBufferInfo {
+            flags,
+            presentation_time_us: us,
+            ..Default::default()
+        }
+    }
+
+    /// `unit`'s OBUs but its sequence header.
+    fn without_header(unit: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for o in obu::obus(unit).filter(|o| o.kind != obu::SEQUENCE_HEADER) {
+            obu::put(&mut out, &o);
+        }
+        out
+    }
+
+    #[test]
+    fn an_av1_keyframe_without_its_sequence_header_is_led_by_the_configurations() {
+        let units = units();
+        let header = obu::sequence_header(&units[0]).unwrap();
+        for config in [obu::av1_config(&header).unwrap(), header.clone()] {
+            let mut e = encoder();
+            e.times
+                .extend([Duration::from_nanos(1), Duration::from_nanos(33_333_333)]);
+            e.take_obus(&config, &info(BUFFER_FLAG_CODEC_CONFIG, 0));
+            assert_eq!(e.sets.as_ref().map(|s| &s.sps), Some(&header));
+            // A keyframe flagged, then one only its frame header tells.
+            e.take_obus(&without_header(&units[0]), &info(BUFFER_FLAG_KEY_FRAME, 0));
+            e.take_obus(&without_header(&units[6]), &info(0, 33_333));
+            e.take_obus(&units[1], &info(0, 66_666));
+            let packets: Vec<Packet> = e.packets.drain(..).collect();
+            assert!(packets[0].keyframe && packets[1].keyframe && !packets[2].keyframe);
+            for p in &packets[..2] {
+                assert!(p.data.starts_with(&header));
+                assert_eq!(obu::obus(&p.data).count(), 2);
+            }
+            assert_eq!(packets[2].data, obu::temporal_unit(&units[1]));
+            assert_ne!((packets[2].data[0] >> 3) & 0x0f, obu::TEMPORAL_DELIMITER);
+            let times: Vec<Duration> = packets.iter().map(|p| p.pts).collect();
+            assert_eq!(
+                times,
+                [
+                    Duration::from_nanos(1),
+                    Duration::from_nanos(33_333_333),
+                    Duration::from_micros(66_666)
+                ]
+            );
+        }
     }
 }

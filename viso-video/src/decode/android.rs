@@ -10,13 +10,15 @@
 //! frame it wants.
 
 use std::collections::VecDeque;
-use std::ffi::{CStr, CString, c_char, c_int};
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::ptr;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use crate::{Codec, Nv12, Transfer, VideoError, VideoInfo, YuvMatrix};
+use crate::encode::{nal, obu};
+use crate::{Codec, Engine, Nv12, Transfer, VideoError, VideoInfo, YuvMatrix};
 
 #[repr(C)]
 struct AMediaExtractor {
@@ -733,18 +735,36 @@ fn codec_of(mime: &str) -> Codec {
     }
 }
 
+/// The MIME type of `codec`'s streams, of those a [`Stream`] decodes.
+fn stream_mime(codec: Codec) -> Option<&'static CStr> {
+    match codec {
+        Codec::H264 => Some(c"video/avc"),
+        Codec::Hevc => Some(c"video/hevc"),
+        Codec::Av1 => Some(c"video/av01"),
+        _ => None,
+    }
+}
+
 /// A stream's packets fed to a decoder made for its codec and size, its
-/// parameter sets handed over as the codec's configuration, pictures taken
-/// as they come.
-pub(crate) struct Stream(Decoder);
+/// parameter sets handed over as the codec's configuration (AV1's sequence
+/// header as its `av1C` record), pictures taken as they come, each at the
+/// time its packet was pushed with.
+pub(crate) struct Stream {
+    decoder: Decoder,
+    codec: Codec,
+    /// The times of the packets pushed and not yet out, as given: the codec
+    /// keeps whole microseconds.
+    times: VecDeque<Duration>,
+}
+
+/// The most packet times kept for pictures not yet out: those of packets
+/// the decoder never shows go after this many.
+const TIMES_KEPT: usize = 64;
 
 impl Stream {
     pub(crate) fn new(f: &super::stream::StreamFormat) -> Result<Stream, VideoError> {
         crate::binder::start_pool();
-        let mime = match f.codec {
-            Codec::Hevc => c"video/hevc",
-            _ => c"video/avc",
-        };
+        let mime = stream_mime(f.codec).ok_or(VideoError::Unsupported)?;
         let wide = f.wide();
         let start = [0u8, 0, 0, 1];
         let annex = |units: &[&[u8]]| -> Vec<u8> {
@@ -754,8 +774,11 @@ impl Stream {
                 .copied()
                 .collect()
         };
-        // H.264's sets go in two buffers, HEVC's all in one.
+        // H.264's sets go in two buffers, HEVC's all in one; AV1's sequence
+        // header in its record, or nowhere (the keyframe brings it) where
+        // it does not parse.
         let csd: Vec<Vec<u8>> = match (&f.sets.vps, f.codec) {
+            (_, Codec::Av1) => obu::av1_config(&f.sets.sps).into_iter().collect(),
             (Some(vps), Codec::Hevc) => vec![annex(&[vps, &f.sets.sps, &f.sets.pps])],
             _ => vec![annex(&[&f.sets.sps]), annex(&[&f.sets.pps])],
         };
@@ -823,24 +846,38 @@ impl Stream {
                 return Err(VideoError::Unsupported);
             }
         }
-        Ok(Stream(decoder))
+        Ok(Stream {
+            decoder,
+            codec: f.codec,
+            times: VecDeque::new(),
+        })
     }
 
+    /// Queues `packet` for the codec: an AV1 temporal unit as it is, H.264
+    /// and HEVC units behind start codes.
     pub(crate) fn push(&mut self, packet: &crate::Packet) -> Result<(), VideoError> {
-        let bytes = crate::encode::nal::annex_b(&packet.data, None);
-        self.0
+        let bytes = if self.codec == Codec::Av1 {
+            packet.data.clone()
+        } else {
+            nal::annex_b(&packet.data, None)
+        };
+        self.decoder
             .pending
             .push_back((bytes, packet.pts.as_micros() as u64));
-        self.0.feed_pending()
+        if self.times.len() == TIMES_KEPT {
+            self.times.pop_front();
+        }
+        self.times.push_back(packet.pts);
+        self.decoder.feed_pending()
     }
 
     pub(crate) fn advance(&mut self, deadline: Instant) -> Result<Option<Duration>, VideoError> {
-        self.0.release();
+        self.decoder.release();
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             let wait = (left.as_micros() as i64).min(WAIT_US);
-            if let Some(pts) = self.0.take(wait)? {
-                return Ok(Some(pts));
+            if let Some(pts) = self.decoder.take(wait)? {
+                return Ok(Some(self.time(pts)));
             }
             if Instant::now() >= deadline {
                 return Ok(None);
@@ -848,7 +885,103 @@ impl Stream {
         }
     }
 
+    /// The time of the packet whose picture came out at `coded` (in the
+    /// codec's whole microseconds), as it was pushed; `coded` where none
+    /// matches.
+    fn time(&mut self, coded: Duration) -> Duration {
+        let at = self
+            .times
+            .iter()
+            .position(|t| t.as_micros() == coded.as_micros());
+        at.and_then(|i| self.times.remove(i)).unwrap_or(coded)
+    }
+
     pub(crate) fn picture(&self) -> Option<Nv12<'_>> {
-        self.0.picture()
+        self.decoder.picture()
+    }
+}
+
+/// Where this device decodes `codec`'s streams: on the decoder
+/// `createDecoderByType` picks, as [`Stream::new`] does.
+pub(crate) fn probe(codec: Codec) -> Option<Engine> {
+    let mime = stream_mime(codec)?;
+    crate::binder::start_pool();
+    // SAFETY: the decoder is made for a NUL-terminated MIME type, asked its
+    // name, and deleted once, never configured.
+    unsafe {
+        let made = AMediaCodec_createDecoderByType(mime.as_ptr());
+        if made.is_null() {
+            return None;
+        }
+        let engine = engine(made);
+        AMediaCodec_delete(made);
+        Some(engine)
+    }
+}
+
+/// A symbol of the NDK's media library newer than the lowest API level
+/// this side runs on, found at run time; null where the platform lacks it.
+fn symbol(name: &CStr) -> *mut c_void {
+    static LIBRARY: OnceLock<usize> = OnceLock::new();
+    let library = *LIBRARY.get_or_init(|| {
+        // SAFETY: the library this side links, opened again by a
+        // NUL-terminated name and never closed.
+        unsafe { libc::dlopen(c"libmediandk.so".as_ptr(), libc::RTLD_NOW) as usize }
+    });
+    if library == 0 {
+        return ptr::null_mut();
+    }
+    // SAFETY: a lookup by a NUL-terminated name in the library held open.
+    unsafe { libc::dlsym(library as *mut c_void, name.as_ptr()) }
+}
+
+/// The name of the component `codec` is (Android 9 on).
+fn name(codec: *mut AMediaCodec) -> Option<CString> {
+    type GetName = unsafe extern "C" fn(*mut AMediaCodec, *mut *mut c_char) -> MediaStatus;
+    type ReleaseName = unsafe extern "C" fn(*mut AMediaCodec, *mut c_char);
+    let (get, release) = (
+        symbol(c"AMediaCodec_getName"),
+        symbol(c"AMediaCodec_releaseName"),
+    );
+    if get.is_null() || release.is_null() {
+        return None;
+    }
+    // SAFETY: the symbols have the C signatures of the platform's header;
+    // the name the codec gives is copied, then handed back to it once.
+    unsafe {
+        let get = std::mem::transmute::<*mut c_void, GetName>(get);
+        let release = std::mem::transmute::<*mut c_void, ReleaseName>(release);
+        let mut name = ptr::null_mut();
+        if get(codec, &mut name) != AMEDIA_OK || name.is_null() {
+            return None;
+        }
+        let owned = CStr::from_ptr(name).to_owned();
+        release(codec, name);
+        Some(owned)
+    }
+}
+
+/// Whether the codec named `name` is a software one by its name: the
+/// platform's own, a vendor's marked so, or one named outside the vendors'
+/// `OMX.` and `c2.` (ChromeOS's `arc.` codecs aside).
+fn software_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    if name.starts_with("arc.") {
+        return false;
+    }
+    ["omx.google.", "omx.ffmpeg.", "c2.android.", "c2.google."]
+        .iter()
+        .any(|p| name.starts_with(p))
+        || (name.starts_with("omx.sec.") && name.contains(".sw."))
+        || name == "omx.qcom.video.decoder.hevcswvdec"
+        || !(name.starts_with("omx.") || name.starts_with("c2."))
+}
+
+/// Where `codec` works, as its name says; software where it cannot be
+/// named (before Android 9).
+fn engine(codec: *mut AMediaCodec) -> Engine {
+    match name(codec) {
+        Some(name) if !software_name(&name.to_string_lossy()) => Engine::Hardware,
+        _ => Engine::Software,
     }
 }

@@ -48,3 +48,9 @@ impl Stream {
         match *self {}
     }
 }
+
+/// Where this device decodes `codec`'s streams.
+pub(crate) fn probe(codec: crate::Codec) -> Option<crate::Engine> {
+    let _ = codec;
+    None
+}

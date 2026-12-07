@@ -31,14 +31,20 @@ encoder: VideoToolbox on macOS and iOS, GStreamer on Linux,
 `AMediaCodec` on Android, a Media Foundation transform on Windows.
 Pictures are never reordered, so each packet leaves as its picture is
 coded. A `StreamDecoder` is the receiving end: the packets decoded as
-they come, each picture handed out as soon as it is.
+they come, each picture handed out as soon as it is. Streams go in
+H.264, HEVC or AV1, where the platform has a coder for it;
+`viso_video::support(codec)` tells which this device encodes and
+decodes, and whether in hardware, for a call to pick the codecs it
+offers.
 
 A live stream's bitrate and frame rate change as it runs
 (`StreamEncoder::set_bitrate`, `StreamEncoder::set_frame_rate`), as
 a call's congestion control asks. A receiver putting the stream back
 together off the network makes a packet of each Annex B access unit
-(`Packet::from_annex_b`), and learns the stream from the parameter
-sets its keyframes bring (`ParameterSets::from_annex_b`,
+(`Packet::from_annex_b`), or of each AV1 temporal unit
+(`Packet::from_obus`), and learns the stream from the parameter sets,
+or the sequence header, its keyframes bring
+(`ParameterSets::from_annex_b`, `ParameterSets::from_obus`,
 `StreamFormat::from_parameter_sets`).
 
 ```rust

@@ -1,7 +1,8 @@
-//! Pictures coded to H.264 or HEVC by the platform's encoder, in hardware
-//! where it has one: VideoToolbox on macOS and iOS, GStreamer (opened at run
-//! time) on Linux, `AMediaCodec` on Android, a Media Foundation encoder
-//! transform on Windows.
+//! Pictures coded to H.264, HEVC or AV1 by the platform's encoder, in
+//! hardware where it has one: VideoToolbox on macOS and iOS, GStreamer
+//! (opened at run time) on Linux, `AMediaCodec` on Android, a Media
+//! Foundation encoder transform on Windows. Which it codes on this device
+//! [`support`](crate::support) tells.
 //!
 //! A [`StreamEncoder`] hands out the coded pictures as [`Packet`]s, for a
 //! stream sent as it is made (a remote display, a call); a [`VideoEncoder`]
@@ -10,11 +11,14 @@
 
 mod mp4;
 pub(crate) mod nal;
+pub(crate) mod obu;
 
 #[cfg(target_vendor = "apple")]
 mod apple;
 #[cfg(target_vendor = "apple")]
 use apple as backend;
+
+pub(crate) use backend::probe;
 
 #[cfg(target_os = "linux")]
 mod gstreamer;
@@ -81,7 +85,7 @@ pub struct EncoderConfig {
     pub height: u32,
     /// Pictures a second, as the stream is meant to be shown.
     pub frame_rate: f64,
-    /// [`Codec::H264`] or [`Codec::Hevc`].
+    /// [`Codec::H264`], [`Codec::Hevc`] or [`Codec::Av1`].
     pub codec: Codec,
     /// The profile of an H.264 stream; HEVC's follows from its depth.
     pub profile: H264Profile,
@@ -151,7 +155,7 @@ impl EncoderConfig {
     }
 
     fn check(&self) -> Result<(), VideoError> {
-        if !matches!(self.codec, Codec::H264 | Codec::Hevc) {
+        if !matches!(self.codec, Codec::H264 | Codec::Hevc | Codec::Av1) {
             return Err(VideoError::Unsupported);
         }
         if self.transfer.is_hdr() && self.codec != Codec::Hevc {
@@ -224,7 +228,8 @@ impl Picture<'_> {
 }
 
 /// One coded picture: an access unit of NAL units, each after its length in
-/// four bytes (as MP4 holds them).
+/// four bytes (as MP4 holds them); for AV1 a temporal unit of OBUs, each
+/// with its size, a keyframe's led by its sequence header.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Packet {
     pub data: Vec<u8>,
@@ -249,13 +254,26 @@ impl Packet {
         }
     }
 
+    /// The AV1 temporal unit `data` (OBUs, as an RTP receiver puts them
+    /// together) as a packet shown at `pts`: each OBU with its size, the
+    /// temporal delimiter left out, a keyframe where it begins a coded
+    /// video sequence. Its sequence header stays.
+    pub fn from_obus(data: &[u8], pts: Duration) -> Packet {
+        Packet {
+            keyframe: obu::is_key(data),
+            data: obu::temporal_unit(data),
+            pts,
+        }
+    }
+
     /// The packet as an Annex B byte stream, each unit after a start code,
-    /// a keyframe led by `sets` so a decoder joining there can begin.
+    /// a keyframe led by `sets` so a decoder joining there can begin. For
+    /// H.264 and HEVC; an AV1 packet is sent as it is.
     pub fn annex_b(&self, sets: &ParameterSets) -> Vec<u8> {
         nal::annex_b(&self.data, self.keyframe.then_some(sets))
     }
 
-    /// The NAL units it holds.
+    /// The NAL units it holds, of an H.264 or HEVC packet.
     pub fn units(&self) -> impl Iterator<Item = &[u8]> {
         nal::units(&self.data)
     }

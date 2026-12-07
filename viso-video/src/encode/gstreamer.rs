@@ -1,9 +1,10 @@
 //! Linux: a GStreamer pipeline, loaded at run time, from an `appsrc` the
 //! pictures are pushed into through the first encoder installed that opens
-//! — VA-API, NVENC or V4L2 in hardware, else x264, x265 or OpenH264 — to an
-//! `appsink` the packets are pulled from, as an Annex B byte stream whose
-//! keyframes the parser leads with the parameter sets. The encoder's
-//! bitrate is set on the running element, in the unit it counts in.
+//! — VA-API, NVENC, Quick Sync or V4L2 in hardware, else x264, x265,
+//! OpenH264, SVT-AV1, libaom or rav1e — to an `appsink` the packets are
+//! pulled from: an Annex B byte stream whose keyframes the parser leads
+//! with the parameter sets, or AV1 temporal units. The encoder's bitrate is
+//! set on the running element, in the unit it counts in.
 //!
 //! The libraries are opened on first use, so a program runs where GStreamer
 //! is not installed and only its encoders fail, as `Unsupported`.
@@ -17,8 +18,9 @@ use std::time::{Duration, Instant};
 use viso_media::Transfer;
 
 use super::nal::{self, ParameterSets};
+use super::obu;
 use super::{EncoderConfig, H264Profile, Packet, Picture};
-use crate::{Codec, VideoError};
+use crate::{Codec, Engine, VideoError};
 
 type GstElement = c_void;
 type GstBuffer = c_void;
@@ -225,6 +227,32 @@ impl Gst {
         }
     }
 
+    /// Whether `factory` is installed and makes the element `element`
+    /// describes: every property named there is one it has, every value
+    /// one it takes.
+    fn takes(&self, factory: &str, element: &str) -> bool {
+        if !self.has(factory) {
+            return false;
+        }
+        let Ok(line) = CString::new(element) else {
+            return false;
+        };
+        // SAFETY: a description parsed into an element, which is let go at
+        // once, as is the error, if any.
+        unsafe {
+            let mut error = ptr::null_mut();
+            let made = (self.parse_launch)(line.as_ptr(), &mut error);
+            if !made.is_null() {
+                (self.object_unref)(made);
+            }
+            if !error.is_null() {
+                (self.error_free)(error);
+                return false;
+            }
+            !made.is_null()
+        }
+    }
+
     /// The error `error` holds, freed.
     ///
     /// # Safety
@@ -245,13 +273,64 @@ impl Gst {
     }
 }
 
-/// `factory`'s `bitrate` property for `bps` bits a second: kbit/s for
-/// most, bit/s for OpenH264's; x265's tops out at 100 Mbit/s.
-fn bitrate_property(factory: &str, bps: u32) -> u32 {
+/// `factory`'s bitrate for `bps` bits a second, in the unit it counts in:
+/// kbit/s for most, bit/s for OpenH264's and rav1e's; x265's and
+/// SVT-AV1's top out at 100 Mbit/s, Quick Sync's AV1 at 65 Mbit/s.
+fn bitrate_value(factory: &str, bps: u32) -> c_uint {
+    let kbps = (bps / 1000).max(1);
     match factory {
         "openh264enc" => bps,
-        "x265enc" => (bps / 1000).clamp(1, 102_400),
-        _ => (bps / 1000).max(1),
+        "rav1enc" => bps.min(i32::MAX as u32),
+        "x265enc" => kbps.min(102_400),
+        "svtav1enc" => kbps.min(100_000),
+        "qsvav1enc" => kbps.min(c_uint::from(u16::MAX)),
+        _ => kbps,
+    }
+}
+
+/// The properties `factory`'s bitrate is set through: SVT-AV1 codes at a
+/// constant rate where its target and its ceiling agree.
+fn bitrate_names(factory: &str) -> &'static [&'static CStr] {
+    match factory {
+        "svtav1enc" => &[c"target-bitrate", c"max-bitrate"],
+        "av1enc" => &[c"target-bitrate"],
+        _ => &[c"bitrate"],
+    }
+}
+
+/// Where `factory`'s encoder codes: on a device for VA-API's, NVENC's,
+/// Quick Sync's and V4L2's, on the processor for the others.
+fn engine(factory: &str) -> Engine {
+    if ["va", "nv", "qsv", "v4l2"]
+        .iter()
+        .any(|p| factory.starts_with(p))
+    {
+        Engine::Hardware
+    } else {
+        Engine::Software
+    }
+}
+
+/// The parser `codec`'s coded stream goes through, and the caps it leaves
+/// it in for pictures of `depth` bits.
+fn output(codec: Codec, depth: u8) -> (&'static str, &'static str) {
+    match (codec, depth) {
+        (Codec::Av1, _) => (
+            "av1parse",
+            "video/x-av1,stream-format=obu-stream,alignment=tu",
+        ),
+        (Codec::Hevc, 10) => (
+            "h265parse",
+            "video/x-h265,stream-format=byte-stream,alignment=au,profile=main-10",
+        ),
+        (Codec::Hevc, _) => (
+            "h265parse",
+            "video/x-h265,stream-format=byte-stream,alignment=au",
+        ),
+        _ => (
+            "h264parse",
+            "video/x-h264,stream-format=byte-stream,alignment=au",
+        ),
     }
 }
 
@@ -260,8 +339,10 @@ fn bitrate_property(factory: &str, bps: u32) -> u32 {
 fn candidates(config: &EncoderConfig) -> Vec<(&'static str, String)> {
     let kbps = (config.bitrate / 1000).max(1);
     let bps = config.bitrate;
-    let x265_kbps = bitrate_property("x265enc", bps);
+    let rate = |factory| bitrate_value(factory, bps);
     let gop = config.keyframe_interval;
+    // VA-API's encoders count at most 1024 pictures between keyframes.
+    let va_gop = gop.min(1024);
     let rt = config.realtime;
     let preset = if rt { "ultrafast" } else { "medium" };
     let tune = if rt { " tune=zerolatency" } else { "" };
@@ -270,10 +351,95 @@ fn candidates(config: &EncoderConfig) -> Vec<(&'static str, String)> {
     // as it was: a picture's flat patches flipping stay unflipped.
     let x265_extra = if rt { ":rskip=0" } else { "" };
     match config.codec {
+        Codec::Av1 => {
+            // VA-API's golden-frame groups one level deep: no picture
+            // refers to one shown after it, so each is coded as it comes.
+            let va = |factory: &'static str| {
+                (
+                    factory,
+                    format!("{factory} bitrate={kbps} key-int-max={va_gop} hierarchical-level=1"),
+                )
+            };
+            // NVENC takes a tuning only with one of its P1–P7 presets: live,
+            // the middle one, tuned for the least delay, at a constant rate.
+            let nv_live = if rt {
+                " preset=p4 tune=ultra-low-latency rc-mode=cbr"
+            } else {
+                ""
+            };
+            let qsv_live = if rt {
+                " rate-control=cbr low-latency=true"
+            } else {
+                ""
+            };
+            // SVT-AV1's low-delay structure, coded at a constant rate (its
+            // target and ceiling the same), in its real-time mode for a
+            // live stream; its intra period counts the pictures after the
+            // keyframe.
+            let svt = rate("svtav1enc");
+            let (svt_preset, svt_live) = if rt { (10, ":rtc=1") } else { (8, "") };
+            // libaom without frames held back for look-ahead; live, its
+            // real-time speeds and the rate buffer WebRTC gives it.
+            let aom = if rt {
+                "usage-profile=realtime cpu-used=8 end-usage=cbr \
+                 buf-sz=1000 buf-initial-sz=600 buf-optimal-sz=600"
+            } else {
+                "usage-profile=good-quality cpu-used=6 end-usage=vbr"
+            };
+            // rav1e coding pictures in order, a keyframe at the interval
+            // and none between; live, its fastest speed, looking one
+            // picture ahead.
+            let (speed, lookahead) = if rt {
+                (10, " rdo-lookahead-frames=1")
+            } else {
+                (6, "")
+            };
+            vec![
+                va("vaav1enc"),
+                va("vaav1lpenc"),
+                (
+                    "nvav1enc",
+                    format!("nvav1enc bitrate={kbps} gop-size={gop} zerolatency={rt}{nv_live}"),
+                ),
+                (
+                    "qsvav1enc",
+                    format!(
+                        "qsvav1enc bitrate={} gop-size={gop}{qsv_live}",
+                        rate("qsvav1enc")
+                    ),
+                ),
+                (
+                    "svtav1enc",
+                    format!(
+                        "svtav1enc preset={svt_preset} target-bitrate={svt} max-bitrate={svt} \
+                         intra-period-length={} parameters-string=\"pred-struct=1{svt_live}\"",
+                        gop.saturating_sub(1)
+                    ),
+                ),
+                (
+                    "av1enc",
+                    format!(
+                        "av1enc {aom} lag-in-frames=0 target-bitrate={kbps} keyframe-max-dist={gop}"
+                    ),
+                ),
+                (
+                    "rav1enc",
+                    format!(
+                        "rav1enc speed-preset={speed} low-latency=true bitrate={} \
+                         min-key-frame-interval={gop} max-key-frame-interval={gop}{lookahead}",
+                        rate("rav1enc")
+                    ),
+                ),
+            ]
+        }
         Codec::Hevc => vec![
             (
                 "vah265enc",
-                format!("vah265enc bitrate={kbps} key-int-max={gop} b-frames=0"),
+                format!("vah265enc bitrate={kbps} key-int-max={va_gop} b-frames=0"),
+            ),
+            (
+                "vah265lpenc",
+                format!("vah265lpenc bitrate={kbps} key-int-max={va_gop} b-frames=0"),
             ),
             (
                 "vaapih265enc",
@@ -292,14 +458,19 @@ fn candidates(config: &EncoderConfig) -> Vec<(&'static str, String)> {
             (
                 "x265enc",
                 format!(
-                    "x265enc bitrate={x265_kbps} key-int-max={gop} speed-preset={preset}{tune} option-string=\"bframes=0{x265_extra}\""
+                    "x265enc bitrate={} key-int-max={gop} speed-preset={preset}{tune} option-string=\"bframes=0{x265_extra}\"",
+                    rate("x265enc")
                 ),
             ),
         ],
         _ => vec![
             (
                 "vah264enc",
-                format!("vah264enc bitrate={kbps} key-int-max={gop} b-frames=0"),
+                format!("vah264enc bitrate={kbps} key-int-max={va_gop} b-frames=0"),
+            ),
+            (
+                "vah264lpenc",
+                format!("vah264lpenc bitrate={kbps} key-int-max={va_gop} b-frames=0"),
             ),
             (
                 "vaapih264enc",
@@ -385,6 +556,26 @@ struct Pipeline {
     layout: Layout,
 }
 
+/// Where this device codes `codec`'s live streams: where the encoder a live
+/// stream opens on does — the first installed that takes its settings —
+/// the stream's parser installed too.
+pub(crate) fn probe(codec: Codec) -> Option<Engine> {
+    if !matches!(codec, Codec::H264 | Codec::Hevc | Codec::Av1) {
+        return None;
+    }
+    let gst = gst()?;
+    let config = EncoderConfig::new(1280, 720, 30.0)
+        .codec(codec)
+        .realtime(true);
+    if !gst.has(output(codec, config.depth()).0) {
+        return None;
+    }
+    candidates(&config)
+        .into_iter()
+        .find(|(factory, element)| gst.takes(factory, element))
+        .map(|(factory, _)| engine(factory))
+}
+
 pub struct Encoder {
     gst: &'static Gst,
     config: EncoderConfig,
@@ -403,7 +594,11 @@ unsafe impl Send for Encoder {}
 impl Encoder {
     pub fn new(config: &EncoderConfig) -> Result<Encoder, VideoError> {
         let gst = gst().ok_or(VideoError::Unsupported)?;
-        if !candidates(config).iter().any(|(f, _)| gst.has(f)) {
+        if !gst.has(output(config.codec, config.depth()).0)
+            || !candidates(config)
+                .iter()
+                .any(|(factory, element)| gst.takes(factory, element))
+        {
             return Err(VideoError::Unsupported);
         }
         Ok(Encoder {
@@ -426,26 +621,21 @@ impl Encoder {
             Transfer::Pq => "bt2100-pq",
             Transfer::Hlg => "bt2100-hlg",
         };
-        let (parse, caps) = match (c.codec, c.depth()) {
-            (Codec::Hevc, 10) => (
-                "h265parse",
-                "video/x-h265,stream-format=byte-stream,alignment=au,profile=main-10",
-            ),
-            (Codec::Hevc, _) => (
-                "h265parse",
-                "video/x-h265,stream-format=byte-stream,alignment=au",
-            ),
-            _ => (
-                "h264parse",
-                "video/x-h264,stream-format=byte-stream,alignment=au",
-            ),
+        let (parse, caps) = output(c.codec, c.depth());
+        // The H.264 and HEVC parsers lead each keyframe with the parameter
+        // sets; AV1's has no such setting, a keyframe's packet led by the
+        // sequence header as it is made.
+        let lead = if c.codec == Codec::Av1 {
+            ""
+        } else {
+            " config-interval=-1"
         };
         // The H.264 profile, asked of the encoder by the caps it feeds: the
         // one named, else one inside it, best first (an encoder naming
         // only Baseline codes it constrained; a 4:2:0 8-bit one, whatever
         // the pictures came as).
         let profile = match (c.codec, c.profile) {
-            (Codec::Hevc, _) => "",
+            (Codec::Hevc | Codec::Av1, _) => "",
             (_, H264Profile::ConstrainedBaseline) => {
                 " ! video/x-h264,profile={ constrained-baseline, baseline }"
             }
@@ -477,7 +667,7 @@ impl Encoder {
             let line = format!(
                 "appsrc name=src format=time block=true max-bytes={} \
                  caps=video/x-raw,format={},width={},height={},framerate={num}/{den},colorimetry={colorimetry} \
-                 ! videoconvert{raw} ! {element} name=enc{profile} ! {parse} config-interval=-1 ! {caps} \
+                 ! videoconvert{raw} ! {element} name=enc{profile} ! {parse}{lead} ! {caps} \
                  ! appsink name=sink sync=false",
                 frame * 4,
                 layout.caps(),
@@ -616,11 +806,16 @@ impl Encoder {
                 (g.structure_free)(s);
             }
         } else {
-            let value: c_uint = bitrate_property(pipe.factory, bits_per_second);
-            // SAFETY: the encoder's `bitrate`, a `guint` property on every
-            // element tried but V4L2's, set from a matching vararg.
-            unsafe {
-                (g.object_set)(pipe.enc, c"bitrate".as_ptr(), value, ptr::null::<c_char>());
+            // Taken by the running encoder, but for SVT-AV1's and rav1e's,
+            // which read it as their stream begins.
+            let value = bitrate_value(pipe.factory, bits_per_second);
+            for name in bitrate_names(pipe.factory) {
+                // SAFETY: a bitrate property of the encoder, a `guint` on
+                // every element tried but V4L2's and rav1e's (a `gint` the
+                // value fits in), set from a vararg of its size.
+                unsafe {
+                    (g.object_set)(pipe.enc, name.as_ptr(), value, ptr::null::<c_char>());
+                }
             }
         }
         Ok(())
@@ -708,8 +903,9 @@ impl Encoder {
         Ok(())
     }
 
-    /// The next packet the sink holds, waiting up to `wait` nanoseconds.
-    fn pull(&mut self, wait: u64) -> Result<Option<Packet>, VideoError> {
+    /// The next coded buffer the sink holds and its time, waiting up to
+    /// `wait` nanoseconds.
+    fn sample(&self, wait: u64) -> Result<Option<(Vec<u8>, u64)>, VideoError> {
         let Some(pipe) = &self.pipe else {
             return Ok(None);
         };
@@ -717,10 +913,9 @@ impl Encoder {
             return Err(VideoError::Encode(e));
         }
         let g = self.gst;
-        let codec = self.config.codec;
         // SAFETY: a sample pulled from the sink, its buffer mapped for
         // reading while it is copied out, then let go.
-        let (bytes, pts) = unsafe {
+        unsafe {
             let sample = (g.app_sink_try_pull_sample)(pipe.sink, wait);
             if sample.is_null() {
                 return Ok(None);
@@ -744,28 +939,45 @@ impl Encoder {
             let bytes = std::slice::from_raw_parts(map.data, map.size).to_vec();
             (g.buffer_unmap)(buffer, &mut map);
             (g.mini_object_unref)(sample);
-            (bytes, pts)
-        };
-        let units = nal::split_annex_b(&bytes);
-        if let Some(sets) = nal::parameter_sets(codec, units.iter().copied()) {
-            self.sets.get_or_insert(sets);
+            Ok(Some((bytes, pts)))
         }
-        let keyframe = units.iter().any(|u| nal::is_key(codec, u));
-        let data = nal::length_prefixed(
-            units
-                .iter()
-                .copied()
-                .filter(|u| !nal::is_parameter_set(codec, u)),
-        );
-        Ok(Some(Packet {
-            data,
-            pts: if pts == CLOCK_TIME_NONE {
-                Duration::ZERO
+    }
+
+    /// The next packet the sink holds, waiting up to `wait` nanoseconds.
+    fn pull(&mut self, wait: u64) -> Result<Option<Packet>, VideoError> {
+        let codec = self.config.codec;
+        loop {
+            let Some((bytes, pts)) = self.sample(wait)? else {
+                return Ok(None);
+            };
+            let coded = if codec == Codec::Av1 {
+                av1_packet(&bytes, &mut self.sets)
             } else {
-                Duration::from_nanos(pts)
-            },
-            keyframe,
-        }))
+                let units = nal::split_annex_b(&bytes);
+                if let Some(sets) = nal::parameter_sets(codec, units.iter().copied()) {
+                    self.sets.get_or_insert(sets);
+                }
+                let keyframe = units.iter().any(|u| nal::is_key(codec, u));
+                let data = nal::length_prefixed(
+                    units
+                        .iter()
+                        .copied()
+                        .filter(|u| !nal::is_parameter_set(codec, u)),
+                );
+                Some((data, keyframe))
+            };
+            if let Some((data, keyframe)) = coded {
+                return Ok(Some(Packet {
+                    data,
+                    pts: if pts == CLOCK_TIME_NONE {
+                        Duration::ZERO
+                    } else {
+                        Duration::from_nanos(pts)
+                    },
+                    keyframe,
+                }));
+            }
+        }
     }
 
     pub fn next_packet(&mut self) -> Result<Option<Packet>, VideoError> {
@@ -835,5 +1047,84 @@ impl Drop for Encoder {
         if let Some(pipe) = self.pipe.take() {
             self.close(pipe);
         }
+    }
+}
+
+/// The AV1 temporal unit `bytes` as a packet's data, and whether it is a
+/// keyframe: its OBUs each with its size, the delimiter and padding left
+/// out; a keyframe's led by the sequence header, its own or the one `sets`
+/// keeps from before. `sets` takes the unit's header where it brings one.
+/// `None` for a unit with no picture in it.
+fn av1_packet(bytes: &[u8], sets: &mut Option<ParameterSets>) -> Option<(Vec<u8>, bool)> {
+    let unit = obu::temporal_unit(bytes);
+    if let Some(fresh) = ParameterSets::from_obus(&unit) {
+        *sets = Some(fresh);
+    }
+    // The unit behind the sequence header, as a keyframe goes out; its
+    // frame type is read against that header.
+    let mut led = sets.as_ref().map(|s| s.sps.clone()).unwrap_or_default();
+    let header = led.len();
+    for o in obu::obus(&unit).filter(|o| o.kind != obu::SEQUENCE_HEADER) {
+        obu::put(&mut led, &o);
+    }
+    if led.len() == header {
+        return None;
+    }
+    Some(if obu::is_key(&led) {
+        (led, true)
+    } else {
+        (unit, false)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A 320×180 8-bit 4:2:0 sequence header OBU, with its size.
+    const SEQUENCE: [u8; 16] = [
+        0x0a, 0x0e, 0x00, 0x00, 0x00, 0x42, 0x1e, 0x7f, 0x66, 0x01, 0x3c, 0x08, 0x08, 0x08, 0x08,
+        0x20,
+    ];
+    /// A key frame OBU and an inter frame OBU, each with its size.
+    const KEY: [u8; 4] = [0x32, 0x02, 0x10, 0xaa];
+    const INTER: [u8; 3] = [0x32, 0x01, 0x20];
+
+    #[test]
+    fn an_av1_keyframe_leads_with_its_sequence_header() {
+        assert_eq!(obu::header(&SEQUENCE).map(|h| h.width), Some(320));
+        let mut sets = None;
+        // A delimiter, the header, the key frame.
+        let first = [&[0x12, 0x00][..], &SEQUENCE, &KEY].concat();
+        let (data, key) = av1_packet(&first, &mut sets).unwrap();
+        assert!(key);
+        assert_eq!(data, [&SEQUENCE[..], &KEY].concat());
+        assert_eq!(sets.as_ref().map(|s| s.sps.as_slice()), Some(&SEQUENCE[..]));
+        // An inter frame goes out as it came, without its delimiter.
+        let (data, key) = av1_packet(&[&[0x12, 0x00][..], &INTER].concat(), &mut sets).unwrap();
+        assert!(!key);
+        assert_eq!(data, INTER);
+        // A later key frame without the header gets the stream's.
+        let (data, key) = av1_packet(&KEY, &mut sets).unwrap();
+        assert!(key);
+        assert_eq!(data, [&SEQUENCE[..], &KEY].concat());
+        // A unit holding no picture makes no packet.
+        assert_eq!(av1_packet(&SEQUENCE, &mut sets), None);
+    }
+
+    #[test]
+    fn every_av1_encoder_has_its_bitrate_in_its_unit() {
+        let config = EncoderConfig::new(1280, 720, 30.0)
+            .codec(Codec::Av1)
+            .bitrate(2_000_000)
+            .realtime(true);
+        let list = candidates(&config);
+        assert_eq!(list[0].0, "vaav1enc");
+        assert!(list[0].1.contains("bitrate=2000 "));
+        let rav1e = list.iter().find(|(f, _)| *f == "rav1enc").unwrap();
+        assert!(rav1e.1.contains("bitrate=2000000 "));
+        assert_eq!(engine("nvav1enc"), Engine::Hardware);
+        assert_eq!(engine("svtav1enc"), Engine::Software);
+        assert_eq!(bitrate_names("svtav1enc").len(), 2);
     }
 }

@@ -6,6 +6,10 @@
 //! reordered (no B pictures), each packet as soon as it is coded. The mean
 //! bitrate changes on the running transform (`ICodecAPI`); its frame rate
 //! is its media types', fixed while it streams.
+//!
+//! An AV1 transform's temporal units lose their delimiters and padding;
+//! each keyframe's is led by the stream's sequence header, kept from the
+//! first that brings one (or from the output type).
 
 use std::collections::VecDeque;
 use std::mem::ManuallyDrop;
@@ -25,30 +29,64 @@ use windows::Win32::Media::MediaFoundation::{
     MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_MT_TRANSFER_FUNCTION, MF_MT_VIDEO_NOMINAL_RANGE,
     MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX, MF_TRANSFORM_ASYNC, MF_TRANSFORM_ASYNC_UNLOCK,
     MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video,
-    MFNominalRange_16_235, MFSampleExtension_CleanPoint, MFT_CATEGORY_VIDEO_ENCODER,
+    MFNominalRange_16_235, MFSampleExtension_CleanPoint, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG,
     MFT_ENUM_FLAG_ASYNCMFT, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER,
     MFT_ENUM_FLAG_SYNCMFT, MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
     MFT_MESSAGE_NOTIFY_END_OF_STREAM, MFT_MESSAGE_NOTIFY_END_STREAMING,
     MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
-    MFT_REGISTER_TYPE_INFO, MFTEnumEx, MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_NV12,
+    MFVideoFormat_AV1, MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_NV12,
     MFVideoFormat_P010, MFVideoInterlace_Progressive, MFVideoPrimaries_BT709,
     MFVideoPrimaries_BT2020, MFVideoTransFunc_709, MFVideoTransFunc_2084, MFVideoTransFunc_HLG,
-    MFVideoTransferMatrix_BT709, MFVideoTransferMatrix_BT2020_10, eAVEncCommonRateControlMode_CBR,
-    eAVEncCommonRateControlMode_UnconstrainedVBR, eAVEncH264VProfile_Base,
-    eAVEncH264VProfile_ConstrainedBase, eAVEncH264VProfile_High, eAVEncH264VProfile_Main,
-    eAVEncH265VProfile_Main_420_8, eAVEncH265VProfile_Main_420_10,
+    MFVideoTransferMatrix_BT709, MFVideoTransferMatrix_BT2020_10, eAVEncAV1VProfile_Main_420_8,
+    eAVEncCommonRateControlMode_CBR, eAVEncCommonRateControlMode_UnconstrainedVBR,
+    eAVEncH264VProfile_Base, eAVEncH264VProfile_ConstrainedBase, eAVEncH264VProfile_High,
+    eAVEncH264VProfile_Main, eAVEncH265VProfile_Main_420_8, eAVEncH265VProfile_Main_420_10,
 };
-use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Variant::{VARIANT, VARIANT_0_0, VT_BOOL, VT_UI4};
 use windows::core::{GUID, Interface};
 
-use super::{EncoderConfig, H264Profile, Packet, ParameterSets, Picture, bgra_to_nv12, nal};
-use crate::{Codec, Transfer, VideoError};
+use super::{EncoderConfig, H264Profile, Packet, ParameterSets, Picture, bgra_to_nv12, nal, obu};
+use crate::decode::windows::{start, transforms};
+use crate::{Codec, Engine, Transfer, VideoError};
 
 /// How long a push or a drain waits on a transform that does nothing.
 const STALLED: Duration = Duration::from_secs(5);
 /// Between two looks at an asynchronous transform's events.
 const POLL: Duration = Duration::from_micros(250);
+
+/// The hardware encoder transforms, by their merit.
+const HARDWARE: MFT_ENUM_FLAG =
+    MFT_ENUM_FLAG(MFT_ENUM_FLAG_HARDWARE.0 | MFT_ENUM_FLAG_SORTANDFILTER.0);
+/// The software ones, driven in step or asynchronously.
+const SOFTWARE: MFT_ENUM_FLAG = MFT_ENUM_FLAG(
+    MFT_ENUM_FLAG_SYNCMFT.0 | MFT_ENUM_FLAG_ASYNCMFT.0 | MFT_ENUM_FLAG_SORTANDFILTER.0,
+);
+
+/// Where this device codes `codec`'s streams: in hardware where a hardware
+/// encoder transform codes NV12 pictures to it (an encoder tries those
+/// first), else in software where a software one does.
+pub(crate) fn probe(codec: Codec) -> Option<Engine> {
+    if !matches!(codec, Codec::H264 | Codec::Hevc | Codec::Av1) {
+        return None;
+    }
+    start().ok()?;
+    let found = |flags| {
+        !transforms(
+            MFT_CATEGORY_VIDEO_ENCODER,
+            flags,
+            MFVideoFormat_NV12,
+            coded_format(codec),
+        )
+        .is_empty()
+    };
+    if found(HARDWARE) {
+        Some(Engine::Hardware)
+    } else if found(SOFTWARE) {
+        Some(Engine::Software)
+    } else {
+        None
+    }
+}
 
 pub struct Encoder {
     config: EncoderConfig,
@@ -77,45 +115,19 @@ unsafe impl Send for Encoder {}
 
 impl Encoder {
     pub fn new(config: &EncoderConfig) -> Result<Encoder, VideoError> {
-        crate::decode::windows::start()?;
-        let ten = config.depth() == 10;
-        let input = MFT_REGISTER_TYPE_INFO {
-            guidMajorType: MFMediaType_Video,
-            guidSubtype: if ten {
-                MFVideoFormat_P010
-            } else {
-                MFVideoFormat_NV12
-            },
+        start()?;
+        let input = if config.depth() == 10 {
+            MFVideoFormat_P010
+        } else {
+            MFVideoFormat_NV12
         };
-        let output = MFT_REGISTER_TYPE_INFO {
-            guidMajorType: MFMediaType_Video,
-            guidSubtype: coded_format(config.codec),
-        };
-        let mut list: *mut Option<IMFActivate> = ptr::null_mut();
-        let mut count = 0u32;
-        // SAFETY: the enumeration fills a COM-allocated array of `count`
-        // activation objects, each taken out of it before it is freed.
-        let candidates: Vec<IMFActivate> = unsafe {
-            MFTEnumEx(
-                MFT_CATEGORY_VIDEO_ENCODER,
-                MFT_ENUM_FLAG_HARDWARE
-                    | MFT_ENUM_FLAG_SYNCMFT
-                    | MFT_ENUM_FLAG_ASYNCMFT
-                    | MFT_ENUM_FLAG_SORTANDFILTER,
-                Some(&input),
-                Some(&output),
-                &mut list,
-                &mut count,
-            )
-            .map_err(|_| VideoError::Unsupported)?;
-            let taken = (0..count as usize)
-                .filter_map(|i| (*list.add(i)).take())
-                .collect();
-            CoTaskMemFree(Some(list as *const _));
-            taken
-        };
-        // Hardware transforms come first; the first that takes the stream
+        let coded = coded_format(config.codec);
+        // Hardware transforms first, then software ones (listed only once
+        // every hardware one refused); the first that takes the stream
         // codes it.
+        let candidates = [HARDWARE, SOFTWARE]
+            .into_iter()
+            .flat_map(|flags| transforms(MFT_CATEGORY_VIDEO_ENCODER, flags, input, coded));
         for activate in candidates {
             if let Some(encoder) = Encoder::open(config, activate) {
                 return Ok(encoder);
@@ -163,12 +175,15 @@ impl Encoder {
                 // The output type first: an encoder offers its input types
                 // for the stream it is to make. One that does not name
                 // Constrained Baseline is asked for Baseline, which
-                // Microsoft's codes with the constrained tools only.
+                // Microsoft's codes with the constrained tools only; an AV1
+                // one that refuses the profile is asked for none.
                 let set = mft.SetOutputType(0, &output_type(config, false)?, 0);
-                if set.is_err()
-                    && config.codec == Codec::H264
-                    && config.profile == H264Profile::ConstrainedBaseline
-                {
+                let plainer = match config.codec {
+                    Codec::H264 => config.profile == H264Profile::ConstrainedBaseline,
+                    Codec::Av1 => true,
+                    _ => false,
+                };
+                if set.is_err() && plainer {
                     mft.SetOutputType(0, &output_type(config, true)?, 0)?;
                 } else {
                     set?;
@@ -418,6 +433,10 @@ impl Encoder {
             (bytes, Duration::from_nanos(pts), clean)
         };
         let codec = self.config.codec;
+        if codec == Codec::Av1 {
+            self.temporal_unit(&bytes, pts, clean);
+            return Ok(());
+        }
         let units = nal::split_annex_b(&bytes);
         if let Some(sets) = nal::parameter_sets(codec, units.iter().copied()) {
             self.sets = Some(sets);
@@ -436,6 +455,39 @@ impl Encoder {
             });
         }
         Ok(())
+    }
+
+    /// The AV1 temporal unit `bytes` queued as a packet: its OBUs each with
+    /// its size, the delimiter and padding left out; a keyframe's led by the
+    /// sequence header, its own or the stream's.
+    fn temporal_unit(&mut self, bytes: &[u8], pts: Duration, clean: bool) {
+        let unit = obu::temporal_unit(bytes);
+        match ParameterSets::from_obus(&unit) {
+            Some(sets) => self.sets = Some(sets),
+            None if self.sets.is_none() => self.sets = sequence_header(&self.mft, Codec::Av1),
+            None => {}
+        }
+        // The unit behind the sequence header, as a keyframe goes out; its
+        // frame type is read against that header.
+        let mut led = self
+            .sets
+            .as_ref()
+            .map(|s| s.sps.clone())
+            .unwrap_or_default();
+        let header = led.len();
+        for o in obu::obus(&unit).filter(|o| o.kind != obu::SEQUENCE_HEADER) {
+            obu::put(&mut led, &o);
+        }
+        if led.len() == header {
+            // A sequence header alone: no picture.
+            return;
+        }
+        let keyframe = clean || obu::is_key(&led);
+        self.packets.push_back(Packet {
+            data: if keyframe { led } else { unit },
+            pts,
+            keyframe,
+        });
     }
 
     pub fn next_packet(&mut self) -> Result<Option<Packet>, VideoError> {
@@ -514,6 +566,7 @@ impl Drop for Encoder {
 fn coded_format(codec: Codec) -> GUID {
     match codec {
         Codec::Hevc => MFVideoFormat_HEVC,
+        Codec::Av1 => MFVideoFormat_AV1,
         _ => MFVideoFormat_H264,
     }
 }
@@ -565,16 +618,19 @@ fn common(t: &IMFMediaType, c: &EncoderConfig) -> windows::core::Result<()> {
     Ok(())
 }
 
-/// The coded stream's type: codec, profile (Baseline for Constrained
-/// Baseline where `plain`), bitrate.
+/// The coded stream's type: codec, profile, bitrate. Where `plain`, the
+/// profile is asked more plainly: Baseline for Constrained Baseline, none
+/// for AV1.
 fn output_type(c: &EncoderConfig, plain: bool) -> windows::core::Result<IMFMediaType> {
     let profile = match (c.codec, c.depth(), c.profile) {
-        (Codec::Hevc, 10, _) => eAVEncH265VProfile_Main_420_10.0,
-        (Codec::Hevc, _, _) => eAVEncH265VProfile_Main_420_8.0,
-        (_, _, H264Profile::ConstrainedBaseline) if plain => eAVEncH264VProfile_Base.0,
-        (_, _, H264Profile::ConstrainedBaseline) => eAVEncH264VProfile_ConstrainedBase.0,
-        (_, _, H264Profile::Main) => eAVEncH264VProfile_Main.0,
-        (_, _, H264Profile::High) => eAVEncH264VProfile_High.0,
+        (Codec::Av1, _, _) if plain => None,
+        (Codec::Av1, _, _) => Some(eAVEncAV1VProfile_Main_420_8.0),
+        (Codec::Hevc, 10, _) => Some(eAVEncH265VProfile_Main_420_10.0),
+        (Codec::Hevc, _, _) => Some(eAVEncH265VProfile_Main_420_8.0),
+        (_, _, H264Profile::ConstrainedBaseline) if plain => Some(eAVEncH264VProfile_Base.0),
+        (_, _, H264Profile::ConstrainedBaseline) => Some(eAVEncH264VProfile_ConstrainedBase.0),
+        (_, _, H264Profile::Main) => Some(eAVEncH264VProfile_Main.0),
+        (_, _, H264Profile::High) => Some(eAVEncH264VProfile_High.0),
     };
     // SAFETY: a new media type, filled in.
     unsafe {
@@ -582,7 +638,9 @@ fn output_type(c: &EncoderConfig, plain: bool) -> windows::core::Result<IMFMedia
         common(&t, c)?;
         t.SetGUID(&MF_MT_SUBTYPE, &coded_format(c.codec))?;
         t.SetUINT32(&MF_MT_AVG_BITRATE, c.bitrate)?;
-        t.SetUINT32(&MF_MT_MPEG2_PROFILE, profile as u32)?;
+        if let Some(profile) = profile {
+            t.SetUINT32(&MF_MT_MPEG2_PROFILE, profile as u32)?;
+        }
         Ok(t)
     }
 }
@@ -607,18 +665,28 @@ fn input_type(c: &EncoderConfig) -> windows::core::Result<IMFMediaType> {
     }
 }
 
-/// The parameter sets an encoder states in its output type, where it does
-/// before its first picture.
+/// The parameter sets an encoder states in its output type, where it does:
+/// NAL units behind start codes, or AV1's sequence header OBU, bare or in
+/// an `av1C` record.
 fn sequence_header(mft: &IMFTransform, codec: Codec) -> Option<ParameterSets> {
     // SAFETY: the blob is read into a buffer of the size the type gives.
-    unsafe {
+    let blob = unsafe {
         let t = mft.GetOutputCurrentType(0).ok()?;
         let n = t.GetBlobSize(&MF_MT_MPEG_SEQUENCE_HEADER).ok()?;
         let mut blob = vec![0u8; n as usize];
         t.GetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &mut blob, None)
             .ok()?;
-        nal::parameter_sets(codec, nal::split_annex_b(&blob))
+        blob
+    };
+    if codec == Codec::Av1 {
+        // The record's marker and version byte, then three more, before its
+        // OBUs.
+        return ParameterSets::from_obus(&blob).or_else(|| match blob.split_at_checked(4) {
+            Some(([0x81, ..], obus)) => ParameterSets::from_obus(obus),
+            _ => None,
+        });
     }
+    nal::parameter_sets(codec, nal::split_annex_b(&blob))
 }
 
 fn hundred_ns(t: Duration) -> i64 {

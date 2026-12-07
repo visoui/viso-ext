@@ -15,7 +15,7 @@ use crate::{Codec, Packet, ParameterSets, VideoError};
 /// sender's encoder made them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StreamFormat {
-    /// [`Codec::H264`] or [`Codec::Hevc`].
+    /// [`Codec::H264`], [`Codec::Hevc`] or [`Codec::Av1`].
     pub codec: Codec,
     pub width: u32,
     pub height: u32,
@@ -34,10 +34,15 @@ impl StreamFormat {
         codec: Codec,
         sets: ParameterSets,
     ) -> Result<StreamFormat, VideoError> {
-        if !matches!(codec, Codec::H264 | Codec::Hevc) {
+        if !matches!(codec, Codec::H264 | Codec::Hevc | Codec::Av1) {
             return Err(VideoError::Unsupported);
         }
-        if sets.pps.is_empty() || (codec == Codec::Hevc && sets.vps.is_none()) {
+        let missing = match codec {
+            Codec::Av1 => sets.sps.is_empty(),
+            Codec::Hevc => sets.pps.is_empty() || sets.vps.is_none(),
+            _ => sets.pps.is_empty(),
+        };
+        if missing {
             return Err(VideoError::Decode("parameter sets missing one".into()));
         }
         let sequence = nal::sequence(codec, &sets.sps).ok_or_else(|| {
@@ -92,7 +97,7 @@ impl StreamDecoder {
     /// A decoder for the stream `format` describes; [`VideoError::Unsupported`]
     /// where the platform decodes no such stream.
     pub fn new(format: StreamFormat) -> Result<StreamDecoder, VideoError> {
-        if !matches!(format.codec, Codec::H264 | Codec::Hevc) {
+        if !matches!(format.codec, Codec::H264 | Codec::Hevc | Codec::Av1) {
             return Err(VideoError::Unsupported);
         }
         if format.width == 0 || format.height == 0 {
@@ -111,10 +116,10 @@ impl StreamDecoder {
         &self.format
     }
 
-    /// Decodes `packet` — length-prefixed units, as a
-    /// [`StreamEncoder`](crate::StreamEncoder) or
-    /// [`Packet::from_annex_b`] makes it; its picture comes out of
-    /// [`next_frame`](Self::next_frame).
+    /// Decodes `packet` — length-prefixed units, or an AV1 temporal unit,
+    /// as a [`StreamEncoder`](crate::StreamEncoder),
+    /// [`Packet::from_annex_b`] or [`Packet::from_obus`] makes it; its
+    /// picture comes out of [`next_frame`](Self::next_frame).
     ///
     /// Parameter sets in the packet (a keyframe sent as WebRTC senders send
     /// it) are taken: where they differ from the stream's, the decoder
@@ -124,7 +129,10 @@ impl StreamDecoder {
     /// with [`VideoError::Decode`]; a keyframe starts the decoder over.
     pub fn push(&mut self, packet: &Packet) -> Result<(), VideoError> {
         let codec = self.format.codec;
-        let sets = nal::parameter_sets(codec, packet.units());
+        let sets = match codec {
+            Codec::Av1 => ParameterSets::from_obus(&packet.data),
+            _ => nal::parameter_sets(codec, packet.units()),
+        };
         if let Some(sets) = sets.filter(|s| *s != self.format.sets) {
             self.failed = true;
             let format = StreamFormat::from_parameter_sets(codec, sets)?;

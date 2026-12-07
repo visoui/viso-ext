@@ -14,7 +14,7 @@ use viso_media::Transfer;
 
 use super::nal::{self, ParameterSets};
 use super::{EncoderConfig, H264Profile, Packet, Picture};
-use crate::{Codec, VideoError};
+use crate::{Codec, Engine, VideoError};
 
 type CFTypeRef = *const c_void;
 type CFStringRef = *const c_void;
@@ -90,6 +90,8 @@ unsafe extern "C" {
     fn CFArrayGetCount(array: CFArrayRef) -> isize;
     fn CFArrayGetValueAtIndex(array: CFArrayRef, index: isize) -> CFTypeRef;
     fn CFBooleanGetValue(b: CFTypeRef) -> u8;
+    #[cfg(target_os = "macos")]
+    fn CFNumberGetValue(number: CFTypeRef, kind: isize, value: *mut c_void) -> u8;
 }
 
 #[link(name = "CoreVideo", kind = "framework")]
@@ -197,6 +199,56 @@ unsafe extern "C" {
     ) -> OSStatus;
     fn VTCompressionSessionCompleteFrames(session: *mut c_void, until: CMTime) -> OSStatus;
     fn VTCompressionSessionInvalidate(session: *mut c_void);
+    #[cfg(target_os = "macos")]
+    static kVTVideoEncoderList_CodecType: CFStringRef;
+    #[cfg(target_os = "macos")]
+    static kVTVideoEncoderList_IsHardwareAccelerated: CFStringRef;
+    #[cfg(target_os = "macos")]
+    fn VTCopyVideoEncoderList(options: CFDictionaryRef, list: *mut CFArrayRef) -> OSStatus;
+}
+
+/// Where this device codes `codec`'s streams: on macOS as VideoToolbox
+/// lists its encoders, a hardware one taken over a software one; iOS codes
+/// H.264 and HEVC in hardware. VideoToolbox codes no AV1.
+pub(crate) fn probe(codec: Codec) -> Option<Engine> {
+    let kind = match codec {
+        Codec::H264 => CODEC_H264,
+        Codec::Hevc => CODEC_HEVC,
+        _ => return None,
+    };
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = kind;
+        Some(Engine::Hardware)
+    }
+    #[cfg(target_os = "macos")]
+    // SAFETY: the list is VideoToolbox's copy, released by `Cf`; its
+    // entries and their values are read while it is held.
+    unsafe {
+        let mut list: CFArrayRef = ptr::null();
+        if VTCopyVideoEncoderList(ptr::null(), &mut list) != 0 || list.is_null() {
+            return None;
+        }
+        let list = Cf(list);
+        let mut found = None;
+        for i in 0..CFArrayGetCount(list.0) {
+            let entry = CFArrayGetValueAtIndex(list.0, i);
+            let named = CFDictionaryGetValue(entry, kVTVideoEncoderList_CodecType);
+            let mut value = 0i32;
+            if named.is_null()
+                || CFNumberGetValue(named, NUMBER_SINT32, (&raw mut value).cast()) == 0
+                || value as u32 != kind
+            {
+                continue;
+            }
+            let hardware = CFDictionaryGetValue(entry, kVTVideoEncoderList_IsHardwareAccelerated);
+            if !hardware.is_null() && CFBooleanGetValue(hardware) != 0 {
+                return Some(Engine::Hardware);
+            }
+            found = Some(Engine::Software);
+        }
+        found
+    }
 }
 
 unsafe extern "C" {
@@ -438,6 +490,9 @@ unsafe fn format_sets(codec: Codec, desc: *mut c_void) -> Option<ParameterSets> 
 
 impl Encoder {
     pub fn new(config: &EncoderConfig) -> Result<Encoder, VideoError> {
+        if config.codec == Codec::Av1 {
+            return Err(VideoError::Unsupported);
+        }
         let shared = Arc::new(Shared {
             codec: config.codec,
             out: Mutex::new(Output::default()),
@@ -486,7 +541,7 @@ impl Encoder {
                 kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder,
                 kCFBooleanTrue,
             ));
-            if c.realtime && c.codec == Codec::H264 {
+            if c.realtime {
                 spec.push((
                     kVTVideoEncoderSpecification_EnableLowLatencyRateControl,
                     kCFBooleanTrue,

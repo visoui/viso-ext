@@ -1,7 +1,8 @@
 //! macOS and iOS: a VideoToolbox decompression session over the stream's
-//! parameter sets, in hardware. Each packet is decoded as it is pushed,
-//! its sample holding the picture's own units (parameter sets in it are
-//! the format's, and are left out, as are delimiters);
+//! parameter sets (an AV1 stream's `av1C` record), in hardware. Each
+//! packet is decoded as it is pushed, its sample holding the picture's own
+//! units (parameter sets in it are the format's, and are left out, as are
+//! delimiters; an AV1 temporal unit goes as it is);
 //! the session hands its pixel buffer (bi-planar `420v`, or `x420` for a
 //! 10-bit stream) back on its own thread into a queue, and a picture is
 //! handed out locked for reading, in place, until the next is asked for.
@@ -13,8 +14,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use super::stream::StreamFormat;
-use crate::encode::nal;
-use crate::{Codec, Nv12, Packet, VideoError, YuvMatrix};
+use crate::encode::{nal, obu};
+use crate::{Codec, Engine, Nv12, Packet, VideoError, YuvMatrix};
 
 type CFTypeRef = *const c_void;
 type CFStringRef = *const c_void;
@@ -53,6 +54,11 @@ const TIME_INVALID: CMTime = CMTime {
 const NUMBER_SINT32: isize = 3;
 const FORMAT_NV12_VIDEO: u32 = u32::from_be_bytes(*b"420v");
 const FORMAT_P010_VIDEO: u32 = u32::from_be_bytes(*b"x420");
+const CODEC_H264: u32 = u32::from_be_bytes(*b"avc1");
+const CODEC_HEVC: u32 = u32::from_be_bytes(*b"hvc1");
+const CODEC_AV1: u32 = u32::from_be_bytes(*b"av01");
+/// `kCFStringEncodingUTF8`.
+const UTF8: u32 = 0x0800_0100;
 /// `kCMBlockBufferAssureMemoryNowFlag`.
 const ASSURE_MEMORY_NOW: u32 = 1;
 /// `kVTDecodeInfo_FrameDropped`.
@@ -74,6 +80,8 @@ unsafe extern "C" {
     static kCFTypeDictionaryKeyCallBacks: Callbacks;
     static kCFTypeDictionaryValueCallBacks: Callbacks;
     static kCFBooleanTrue: CFTypeRef;
+    fn CFStringCreateWithCString(alloc: CFTypeRef, text: *const u8, encoding: u32) -> CFStringRef;
+    fn CFDataCreate(alloc: CFTypeRef, bytes: *const u8, len: isize) -> CFTypeRef;
     fn CFRelease(cf: CFTypeRef);
     fn CFRetain(cf: CFTypeRef) -> CFTypeRef;
     fn CFNumberCreate(alloc: CFTypeRef, kind: isize, value: *const c_void) -> CFTypeRef;
@@ -104,6 +112,15 @@ unsafe extern "C" {
 
 #[link(name = "CoreMedia", kind = "framework")]
 unsafe extern "C" {
+    static kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms: CFStringRef;
+    fn CMVideoFormatDescriptionCreate(
+        alloc: CFTypeRef,
+        codec: u32,
+        width: i32,
+        height: i32,
+        extensions: CFDictionaryRef,
+        out: *mut *mut c_void,
+    ) -> OSStatus;
     fn CMVideoFormatDescriptionCreateFromH264ParameterSets(
         alloc: CFTypeRef,
         count: usize,
@@ -154,6 +171,7 @@ unsafe extern "C" {
 #[link(name = "VideoToolbox", kind = "framework")]
 unsafe extern "C" {
     static kVTDecompressionPropertyKey_RealTime: CFStringRef;
+    fn VTIsHardwareDecodeSupported(codec: u32) -> u8;
     fn VTDecompressionSessionCreate(
         alloc: CFTypeRef,
         format: *mut c_void,
@@ -273,47 +291,125 @@ unsafe extern "C" fn decoded(
     shared.ready.notify_all();
 }
 
-impl Stream {
-    pub(crate) fn new(f: &StreamFormat) -> Result<Stream, VideoError> {
-        let sets = &f.sets;
-        let units: Vec<&[u8]> = sets
-            .vps
-            .iter()
-            .map(Vec::as_slice)
-            .chain([sets.sps.as_slice(), sets.pps.as_slice()])
-            .collect();
-        let pointers: Vec<*const u8> = units.iter().map(|u| u.as_ptr()).collect();
-        let sizes: Vec<usize> = units.iter().map(|u| u.len()).collect();
-        let mut format = ptr::null_mut();
-        // SAFETY: `units.len()` parameter sets, each a pointer and a size,
-        // read into a new format description.
-        let s = unsafe {
-            match f.codec {
-                Codec::Hevc => CMVideoFormatDescriptionCreateFromHEVCParameterSets(
-                    ptr::null(),
-                    units.len(),
-                    pointers.as_ptr(),
-                    sizes.as_ptr(),
-                    4,
-                    ptr::null(),
-                    &mut format,
-                ),
-                _ => CMVideoFormatDescriptionCreateFromH264ParameterSets(
-                    ptr::null(),
-                    units.len(),
-                    pointers.as_ptr(),
-                    sizes.as_ptr(),
-                    4,
-                    &mut format,
-                ),
-            }
+/// Where this device decodes `codec`'s streams: in hardware where
+/// VideoToolbox says so, H.264 and HEVC in software otherwise; AV1 only in
+/// hardware.
+pub(crate) fn probe(codec: Codec) -> Option<Engine> {
+    let kind = match codec {
+        Codec::H264 => CODEC_H264,
+        Codec::Hevc => CODEC_HEVC,
+        Codec::Av1 => CODEC_AV1,
+        _ => return None,
+    };
+    // SAFETY: a query of the codec type, no pointers.
+    if unsafe { VTIsHardwareDecodeSupported(kind) } != 0 {
+        Some(Engine::Hardware)
+    } else {
+        (codec != Codec::Av1).then_some(Engine::Software)
+    }
+}
+
+/// The format description of an AV1 stream: its size and its `av1C`
+/// record among the sample description's atoms.
+fn av1_format(f: &StreamFormat) -> Result<Cf, VideoError> {
+    let record = obu::av1_config(&f.sets.sps)
+        .ok_or_else(|| VideoError::Decode("a sequence header that does not parse".into()))?;
+    // SAFETY: the CF objects made here live to the end of the function; the
+    // description retains what it keeps.
+    unsafe {
+        let data = Cf(CFDataCreate(
+            ptr::null(),
+            record.as_ptr(),
+            record.len() as isize,
+        ));
+        let name = Cf(CFStringCreateWithCString(
+            ptr::null(),
+            c"av1C".as_ptr().cast(),
+            UTF8,
+        ));
+        let dictionary = |keys: &[CFTypeRef], values: &[CFTypeRef]| {
+            Cf(CFDictionaryCreate(
+                ptr::null(),
+                keys.as_ptr(),
+                values.as_ptr(),
+                keys.len() as isize,
+                (&raw const kCFTypeDictionaryKeyCallBacks).cast(),
+                (&raw const kCFTypeDictionaryValueCallBacks).cast(),
+            ))
         };
+        let atoms = dictionary(&[name.0], &[data.0]);
+        let extensions = dictionary(
+            &[kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms],
+            &[atoms.0],
+        );
+        let mut format = ptr::null_mut();
+        let s = CMVideoFormatDescriptionCreate(
+            ptr::null(),
+            CODEC_AV1,
+            f.width as i32,
+            f.height as i32,
+            extensions.0,
+            &mut format,
+        );
         if s != 0 || format.is_null() {
             return Err(VideoError::Decode(format!(
-                "the parameter sets: OSStatus {s}"
+                "the sequence header: OSStatus {s}"
             )));
         }
-        let format = Cf(format);
+        Ok(Cf(format))
+    }
+}
+
+/// The format description of an H.264 or HEVC stream, from its parameter
+/// sets.
+fn nal_format(f: &StreamFormat) -> Result<Cf, VideoError> {
+    let sets = &f.sets;
+    let units: Vec<&[u8]> = sets
+        .vps
+        .iter()
+        .map(Vec::as_slice)
+        .chain([sets.sps.as_slice(), sets.pps.as_slice()])
+        .collect();
+    let pointers: Vec<*const u8> = units.iter().map(|u| u.as_ptr()).collect();
+    let sizes: Vec<usize> = units.iter().map(|u| u.len()).collect();
+    let mut format = ptr::null_mut();
+    // SAFETY: `units.len()` parameter sets, each a pointer and a size,
+    // read into a new format description.
+    let s = unsafe {
+        match f.codec {
+            Codec::Hevc => CMVideoFormatDescriptionCreateFromHEVCParameterSets(
+                ptr::null(),
+                units.len(),
+                pointers.as_ptr(),
+                sizes.as_ptr(),
+                4,
+                ptr::null(),
+                &mut format,
+            ),
+            _ => CMVideoFormatDescriptionCreateFromH264ParameterSets(
+                ptr::null(),
+                units.len(),
+                pointers.as_ptr(),
+                sizes.as_ptr(),
+                4,
+                &mut format,
+            ),
+        }
+    };
+    if s != 0 || format.is_null() {
+        return Err(VideoError::Decode(format!(
+            "the parameter sets: OSStatus {s}"
+        )));
+    }
+    Ok(Cf(format))
+}
+
+impl Stream {
+    pub(crate) fn new(f: &StreamFormat) -> Result<Stream, VideoError> {
+        let format = match f.codec {
+            Codec::Av1 => av1_format(f)?,
+            _ => nal_format(f)?,
+        };
         let pixel = if f.wide() {
             FORMAT_P010_VIDEO
         } else {
@@ -396,7 +492,9 @@ impl Stream {
         let codec = self.codec;
         let left_out = |u: &[u8]| nal::is_parameter_set(codec, u) || nal::is_delimiter(codec, u);
         let picture;
-        let data = if packet.units().any(left_out) {
+        let data = if codec == Codec::Av1 {
+            &packet.data
+        } else if packet.units().any(left_out) {
             picture = nal::length_prefixed(packet.units().filter(|u| !left_out(u)));
             &picture
         } else {

@@ -21,7 +21,8 @@ use std::ptr;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use crate::{Codec, Nv12, Transfer, VideoError, VideoInfo, YuvMatrix};
+use crate::encode::{nal, obu};
+use crate::{Codec, Engine, Nv12, ParameterSets, Transfer, VideoError, VideoInfo, YuvMatrix};
 
 type GstElement = c_void;
 type GstBus = c_void;
@@ -32,6 +33,7 @@ type GstStructure = c_void;
 type GstPad = c_void;
 type GstIterator = c_void;
 type GstSegment = c_void;
+type GstElementFactory = c_void;
 
 /// The head of `GstMiniObject`, the same in every 1.x release.
 #[repr(C)]
@@ -103,6 +105,14 @@ struct GValue {
     data: [u64; 2],
 }
 
+/// A node of a `GList`.
+#[repr(C)]
+struct GList {
+    data: *mut c_void,
+    next: *mut GList,
+    prev: *mut GList,
+}
+
 const STATE_NULL: c_uint = 1;
 const STATE_PAUSED: c_uint = 3;
 const STATE_PLAYING: c_uint = 4;
@@ -122,6 +132,20 @@ const ITERATOR_OK: c_int = 1;
 const ITERATOR_RESYNC: c_int = 2;
 
 const CLOCK_TIME_NONE: u64 = u64::MAX;
+
+/// `GstElementFactoryListType`'s kinds of element, read off their class.
+const FACTORY_DECODER: u64 = 1 << 0;
+const FACTORY_DEMUXER: u64 = 1 << 5;
+const FACTORY_PARSER: u64 = 1 << 6;
+const FACTORY_DEPAYLOADER: u64 = 1 << 8;
+const FACTORY_DECRYPTOR: u64 = 1 << 10;
+const FACTORY_HARDWARE: u64 = 1 << 12;
+/// The elements `decodebin` plugs from.
+const FACTORY_DECODABLE: u64 =
+    FACTORY_DECODER | FACTORY_DEMUXER | FACTORY_PARSER | FACTORY_DEPAYLOADER | FACTORY_DECRYPTOR;
+/// `GST_RANK_MARGINAL`, the lowest rank `decodebin` plugs.
+const RANK_MARGINAL: c_uint = 64;
+const PAD_SINK: c_int = 2;
 
 /// How long a pull waits for a picture before the pipeline is taken to
 /// have stalled, in nanoseconds.
@@ -182,6 +206,14 @@ struct Gst {
     free: unsafe extern "C" fn(*mut c_void),
     /// `gst_buffer_get_video_meta`, where `libgstvideo` is installed.
     buffer_get_video_meta: Option<unsafe extern "C" fn(*mut GstBuffer) -> *mut VideoMeta>,
+    element_factory_find: unsafe extern "C" fn(*const c_char) -> *mut GstElementFactory,
+    element_factory_list_get_elements: unsafe extern "C" fn(u64, c_uint) -> *mut GList,
+    element_factory_list_filter:
+        unsafe extern "C" fn(*mut GList, *const GstCaps, c_int, c_int) -> *mut GList,
+    element_factory_list_is_type: unsafe extern "C" fn(*mut GstElementFactory, u64) -> c_int,
+    plugin_feature_get_rank: unsafe extern "C" fn(*mut c_void) -> c_uint,
+    plugin_feature_list_free: unsafe extern "C" fn(*mut GList),
+    caps_from_string: unsafe extern "C" fn(*const c_char) -> *mut GstCaps,
 }
 
 // SAFETY: the table holds plain function pointers into libraries that stay
@@ -281,6 +313,14 @@ impl Gst {
                 free: glib.get(c"g_free")?,
                 buffer_get_video_meta: Library::open(c"libgstvideo-1.0.so.0")
                     .and_then(|video| video.get(c"gst_buffer_get_video_meta")),
+                element_factory_find: gst.get(c"gst_element_factory_find")?,
+                element_factory_list_get_elements: gst
+                    .get(c"gst_element_factory_list_get_elements")?,
+                element_factory_list_filter: gst.get(c"gst_element_factory_list_filter")?,
+                element_factory_list_is_type: gst.get(c"gst_element_factory_list_is_type")?,
+                plugin_feature_get_rank: gst.get(c"gst_plugin_feature_get_rank")?,
+                plugin_feature_list_free: gst.get(c"gst_plugin_feature_list_free")?,
+                caps_from_string: gst.get(c"gst_caps_from_string")?,
             }
         };
         // SAFETY: the C signature of `gst_init_check`.
@@ -294,6 +334,77 @@ impl Gst {
             unsafe { (table.error_free)(error) };
         }
         started.then_some(table)
+    }
+
+    /// Whether an element factory named `name` is installed.
+    fn has(&self, name: &str) -> bool {
+        let Ok(name) = CString::new(name) else {
+            return false;
+        };
+        // SAFETY: a lookup by a NUL-terminated name; the factory found is
+        // let go at once.
+        unsafe {
+            let factory = (self.element_factory_find)(name.as_ptr());
+            if factory.is_null() {
+                return false;
+            }
+            (self.object_unref)(factory);
+            true
+        }
+    }
+
+    /// Where the decoder `decodebin` plugs first for a stream of `caps`
+    /// decodes, as it picks one: of the elements it plugs from (ranked
+    /// marginal or above) that take such caps, parsers aside, the highest
+    /// ranked, the first by name where ranks tie. `None` where none takes
+    /// them.
+    fn first_decoder(&self, caps: &str) -> Option<Engine> {
+        let caps = CString::new(caps).ok()?;
+        // SAFETY: the caps and both lists are made here and let go once;
+        // each factory is borrowed from the filtered list, which holds a
+        // reference to it, while its rank, name and class are read.
+        unsafe {
+            let caps = (self.caps_from_string)(caps.as_ptr());
+            if caps.is_null() {
+                return None;
+            }
+            let all = (self.element_factory_list_get_elements)(FACTORY_DECODABLE, RANK_MARGINAL);
+            let taking = (self.element_factory_list_filter)(all, caps, PAD_SINK, 0);
+            (self.plugin_feature_list_free)(all);
+            (self.mini_object_unref)(caps);
+            let mut best: Option<(c_uint, Vec<u8>, bool)> = None;
+            let mut node = taking;
+            while !node.is_null() {
+                let factory = (*node).data;
+                node = (*node).next;
+                if (self.element_factory_list_is_type)(factory, FACTORY_PARSER) != 0 {
+                    continue;
+                }
+                let rank = (self.plugin_feature_get_rank)(factory);
+                let named = (self.object_get_name)(factory);
+                if named.is_null() {
+                    continue;
+                }
+                let name = CStr::from_ptr(named).to_bytes().to_vec();
+                (self.free)(named.cast());
+                let ahead = best
+                    .as_ref()
+                    .is_none_or(|(r, n, _)| rank > *r || (rank == *r && name < *n));
+                if ahead {
+                    let hardware =
+                        (self.element_factory_list_is_type)(factory, FACTORY_HARDWARE) != 0;
+                    best = Some((rank, name, hardware));
+                }
+            }
+            (self.plugin_feature_list_free)(taking);
+            best.map(|(_, _, hardware)| {
+                if hardware {
+                    Engine::Hardware
+                } else {
+                    Engine::Software
+                }
+            })
+        }
     }
 }
 
@@ -778,22 +889,29 @@ enum Pulled {
 /// not frames), the sink pulled as pictures are asked for.
 pub(crate) struct Stream {
     decoder: Decoder,
+    codec: Codec,
     /// The stream's parameter sets, which lead the first packet.
-    sets: Option<crate::ParameterSets>,
+    sets: Option<ParameterSets>,
     transfer: Transfer,
     matrix: YuvMatrix,
 }
 
 impl Stream {
     pub(crate) fn new(f: &super::stream::StreamFormat) -> Result<Stream, VideoError> {
-        let (caps, parse) = match f.codec {
-            Codec::Hevc => ("video/x-h265", "h265parse"),
-            _ => ("video/x-h264", "h264parse"),
+        let (caps, parse) = coded(f.codec).ok_or(VideoError::Unsupported)?;
+        // An AV1 stream's caps carry its configuration record, the
+        // sequence header in it, as MP4 does.
+        let caps = if f.codec == Codec::Av1 {
+            let record = obu::av1_config(&f.sets.sps).ok_or_else(|| {
+                VideoError::Decode("a sequence header that does not parse".into())
+            })?;
+            format!("{caps},codec_data=(buffer){}", hex(&record))
+        } else {
+            caps.to_owned()
         };
         let raw = if f.wide() { "P010_10LE" } else { "NV12" };
         let decoder = Decoder::launch(&format!(
-            "appsrc name=src is-live=true format=time \
-             caps={caps},stream-format=byte-stream,alignment=au ! {parse} \
+            "appsrc name=src is-live=true format=time caps=\"{caps}\" ! {parse} \
              ! decodebin name=decode ! videoconvert ! video/x-raw,format={raw} \
              ! appsink name=sink sync=false max-buffers=8 enable-last-sample=false"
         ))?;
@@ -803,6 +921,7 @@ impl Stream {
         decoder.set_state(STATE_PLAYING)?;
         Ok(Stream {
             decoder,
+            codec: f.codec,
             sets: Some(f.sets.clone()),
             transfer: f.transfer,
             matrix: if f.wide() {
@@ -819,7 +938,10 @@ impl Stream {
             return Err(VideoError::Decode(why));
         }
         let sets = self.sets.take();
-        let bytes = crate::encode::nal::annex_b(&packet.data, sets.as_ref());
+        let bytes = match self.codec {
+            Codec::Av1 => av1_unit(&packet.data, sets.as_ref()),
+            _ => nal::annex_b(&packet.data, sets.as_ref()),
+        };
         self.send(&bytes, packet.pts)
     }
 
@@ -932,6 +1054,65 @@ fn no_map() -> MapInfo {
     }
 }
 
+/// The caps a stream of `codec` is pushed in as, and the parser they go
+/// through.
+fn coded(codec: Codec) -> Option<(&'static str, &'static str)> {
+    match codec {
+        Codec::H264 => Some((
+            "video/x-h264,stream-format=byte-stream,alignment=au",
+            "h264parse",
+        )),
+        Codec::Hevc => Some((
+            "video/x-h265,stream-format=byte-stream,alignment=au",
+            "h265parse",
+        )),
+        Codec::Av1 => Some((
+            "video/x-av1,stream-format=obu-stream,alignment=tu",
+            "av1parse",
+        )),
+        _ => None,
+    }
+}
+
+/// The AV1 temporal unit `data` (OBUs each with its size) as GStreamer's
+/// parser takes one: behind a temporal delimiter, led by the sequence
+/// header `sets` holds where it brings none of its own.
+fn av1_unit(data: &[u8], sets: Option<&ParameterSets>) -> Vec<u8> {
+    /// A temporal delimiter OBU, with its size of nothing.
+    const DELIMITER: [u8; 2] = [0x12, 0x00];
+    let header = sets
+        .filter(|_| obu::sequence_header(data).is_none())
+        .map_or(&[][..], |s| s.sps.as_slice());
+    let mut out = Vec::with_capacity(DELIMITER.len() + header.len() + data.len());
+    out.extend_from_slice(&DELIMITER);
+    out.extend_from_slice(header);
+    out.extend_from_slice(data);
+    out
+}
+
+/// `bytes` in hexadecimal, as caps write a buffer.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Where this device decodes `codec`'s live streams: where the decoder
+/// `decodebin` plugs first for them does, the stream's parser installed
+/// too. Any caps of the codec are asked for, as `decodebin`'s own parser
+/// hands a decoder the stream in whatever form it takes.
+pub(crate) fn probe(codec: Codec) -> Option<Engine> {
+    let (_, parse) = coded(codec)?;
+    let gst = gst()?;
+    if !gst.has(parse) || !gst.has("decodebin") {
+        return None;
+    }
+    let media = match codec {
+        Codec::H264 => "video/x-h264",
+        Codec::Hevc => "video/x-h265",
+        _ => "video/x-av1",
+    };
+    gst.first_decoder(media)
+}
+
 /// `error`'s message, the error freed.
 ///
 /// # Safety
@@ -1023,5 +1204,29 @@ mod tests {
         );
         assert_eq!(colors(None, 240).0, YuvMatrix::Bt601);
         assert_eq!(codec_of(b"video/x-h265"), Codec::Hevc);
+    }
+
+    #[test]
+    fn an_av1_unit_goes_in_behind_a_delimiter_and_its_header() {
+        // A 320×180 sequence header OBU, then a key frame OBU, each with
+        // its size.
+        let header = [
+            0x0a, 0x0e, 0x00, 0x00, 0x00, 0x42, 0x1e, 0x7f, 0x66, 0x01, 0x3c, 0x08, 0x08, 0x08,
+            0x08, 0x20,
+        ];
+        let key = [0x32, 0x02, 0x10, 0xaa];
+        let sets = ParameterSets::from_obus(&header).unwrap();
+        assert_eq!(
+            av1_unit(&key, Some(&sets)),
+            [&[0x12, 0x00][..], &header, &key].concat()
+        );
+        let whole = [&header[..], &key].concat();
+        assert_eq!(
+            av1_unit(&whole, Some(&sets)),
+            [&[0x12, 0x00][..], &whole].concat()
+        );
+        assert_eq!(av1_unit(&key, None), [&[0x12, 0x00][..], &key].concat());
+        assert_eq!(hex(&[0x81, 0x0a]), "810a");
+        assert!(coded(Codec::Vp9).is_none());
     }
 }

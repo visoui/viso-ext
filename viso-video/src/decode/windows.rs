@@ -20,26 +20,28 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Device, ID3D11Multithread,
 };
 use windows::Win32::Media::MediaFoundation::{
-    IMFAttributes, IMFDXGIDeviceManager, IMFMediaBuffer, IMFSourceReader, MF_MT_DEFAULT_STRIDE,
-    MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_MT_TRANSFER_FUNCTION,
-    MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_VIDEO_PROFILE, MF_MT_YUV_MATRIX, MF_PD_DURATION,
-    MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_SOURCE_READER_ALL_STREAMS,
+    IMFActivate, IMFAttributes, IMFDXGIDeviceManager, IMFMediaBuffer, IMFSourceReader,
+    MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE,
+    MF_MT_TRANSFER_FUNCTION, MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_VIDEO_PROFILE, MF_MT_YUV_MATRIX,
+    MF_PD_DURATION, MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_SOURCE_READER_ALL_STREAMS,
     MF_SOURCE_READER_D3D_MANAGER, MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING,
     MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_SOURCE_READER_MEDIASOURCE,
     MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED, MF_SOURCE_READERF_ENDOFSTREAM,
     MF_SOURCE_READERF_ERROR, MF_VERSION, MFCreateAttributes, MFCreateDXGIDeviceManager,
     MFCreateMediaType, MFCreateSourceReaderFromURL, MFMediaType_Video, MFNominalRange_0_255,
-    MFSTARTUP_FULL, MFStartup, MFVideoFormat_AV1, MFVideoFormat_H264, MFVideoFormat_HEVC,
-    MFVideoFormat_NV12, MFVideoFormat_P010, MFVideoFormat_VP80, MFVideoFormat_VP90,
-    MFVideoTransFunc_2084, MFVideoTransFunc_HLG, MFVideoTransferMatrix_BT601,
-    MFVideoTransferMatrix_BT2020_10, MFVideoTransferMatrix_BT2020_12,
+    MFSTARTUP_FULL, MFStartup, MFT_CATEGORY_VIDEO_DECODER, MFT_ENUM_FLAG,
+    MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT, MFT_REGISTER_TYPE_INFO, MFTEnumEx,
+    MFVideoFormat_AV1, MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_NV12,
+    MFVideoFormat_P010, MFVideoFormat_VP80, MFVideoFormat_VP90, MFVideoTransFunc_2084,
+    MFVideoTransFunc_HLG, MFVideoTransferMatrix_BT601, MFVideoTransferMatrix_BT2020_10,
+    MFVideoTransferMatrix_BT2020_12,
 };
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
-use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree};
 use windows::Win32::System::Variant::VT_I8;
 use windows::core::{GUID, HSTRING, Interface};
 
-use crate::{Codec, Nv12, Transfer, VideoError, VideoInfo, YuvMatrix};
+use crate::{Codec, Engine, Nv12, Transfer, VideoError, VideoInfo, YuvMatrix};
 
 /// `eAVEncH265VProfile_Main_420_10`.
 const HEVC_MAIN_10: u32 = 2;
@@ -103,6 +105,74 @@ pub(crate) fn start() -> Result<(), VideoError> {
             .then_some(())
             .ok_or(VideoError::Unsupported)
     }
+}
+
+/// The decoder transforms a stream decoder drives: synchronous ones, best
+/// first; asynchronous and hardware ones are left out.
+const DECODERS: MFT_ENUM_FLAG =
+    MFT_ENUM_FLAG(MFT_ENUM_FLAG_SYNCMFT.0 | MFT_ENUM_FLAG_SORTANDFILTER.0);
+
+/// The activation objects of the transforms of `category` that `flags`
+/// enumerate, from video of the subtype `input` to video of `output`, in
+/// Media Foundation's order; none where the enumeration fails.
+pub(crate) fn transforms(
+    category: GUID,
+    flags: MFT_ENUM_FLAG,
+    input: GUID,
+    output: GUID,
+) -> Vec<IMFActivate> {
+    let [input, output] = [input, output].map(|subtype| MFT_REGISTER_TYPE_INFO {
+        guidMajorType: MFMediaType_Video,
+        guidSubtype: subtype,
+    });
+    let mut list: *mut Option<IMFActivate> = std::ptr::null_mut();
+    let mut count = 0u32;
+    // SAFETY: the enumeration fills a COM-allocated array of `count`
+    // activation objects; each is moved out of it (its reference with it)
+    // before the array is freed.
+    unsafe {
+        let listed = MFTEnumEx(
+            category,
+            flags,
+            Some(&input),
+            Some(&output),
+            &mut list,
+            &mut count,
+        );
+        if listed.is_err() || list.is_null() {
+            return Vec::new();
+        }
+        let taken = (0..count as usize)
+            .filter_map(|i| (*list.add(i)).take())
+            .collect();
+        CoTaskMemFree(Some(list as *const _));
+        taken
+    }
+}
+
+/// The subtype of `codec`'s coded stream, of the codecs streamed.
+fn coded_format(codec: Codec) -> Option<GUID> {
+    match codec {
+        Codec::H264 => Some(MFVideoFormat_H264),
+        Codec::Hevc => Some(MFVideoFormat_HEVC),
+        Codec::Av1 => Some(MFVideoFormat_AV1),
+        _ => None,
+    }
+}
+
+/// Where this device decodes `codec`'s streams: in software, where a
+/// decoder transform the stream decoder takes decodes them to NV12. It
+/// hands the transform no Direct3D device, so none decodes on the GPU.
+pub(crate) fn probe(codec: Codec) -> Option<Engine> {
+    let coded = coded_format(codec)?;
+    start().ok()?;
+    let found = transforms(
+        MFT_CATEGORY_VIDEO_DECODER,
+        DECODERS,
+        coded,
+        MFVideoFormat_NV12,
+    );
+    (!found.is_empty()).then_some(Engine::Software)
 }
 
 /// A hardware Direct3D 11 device with video support and a DXGI manager
@@ -395,6 +465,7 @@ pub(crate) use transform::Stream;
 
 /// A stream's packets through a Media Foundation decoder transform.
 mod transform {
+    use std::borrow::Cow;
     use std::collections::VecDeque;
     use std::mem::ManuallyDrop;
     use std::ptr;
@@ -406,24 +477,24 @@ mod transform {
         MF_E_NOTACCEPTING, MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE,
         MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
         MF_MT_SUBTYPE, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video,
-        MFT_CATEGORY_VIDEO_DECODER, MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT,
-        MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_END_STREAMING,
-        MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER,
-        MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO, MFTEnumEx, MFVideoFormat_H264,
-        MFVideoFormat_HEVC, MFVideoFormat_NV12, MFVideoFormat_P010, MFVideoInterlace_Progressive,
+        MFT_CATEGORY_VIDEO_DECODER, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
+        MFT_MESSAGE_NOTIFY_END_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
+        MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFVideoFormat_NV12,
+        MFVideoFormat_P010, MFVideoInterlace_Progressive,
     };
-    use windows::Win32::System::Com::CoTaskMemFree;
     use windows::Win32::System::Variant::{VARIANT, VARIANT_0_0, VT_BOOL};
     use windows::core::{GUID, Interface};
 
-    use super::{Format, Held, failed, halves, start};
+    use super::{DECODERS, Format, Held, coded_format, failed, halves, start, transforms};
     use crate::decode::stream::StreamFormat;
-    use crate::{Codec, Nv12, Packet, VideoError, YuvMatrix};
+    use crate::encode::{nal, obu};
+    use crate::{Codec, Nv12, Packet, ParameterSets, VideoError, YuvMatrix};
 
     /// Between two looks for a picture.
     const POLL: Duration = Duration::from_micros(250);
 
     pub(crate) struct Stream {
+        codec: Codec,
         activate: IMFActivate,
         mft: IMFTransform,
         /// The bytes an output sample this side makes holds, where the
@@ -431,7 +502,7 @@ mod transform {
         out_size: Option<u32>,
         format: Format,
         /// The parameter sets, which lead the first packet.
-        sets: Option<crate::ParameterSets>,
+        sets: Option<ParameterSets>,
         pictures: VecDeque<(IMFSample, Duration)>,
         held: Option<Held>,
     }
@@ -442,44 +513,14 @@ mod transform {
 
     impl Stream {
         pub(crate) fn new(f: &StreamFormat) -> Result<Stream, VideoError> {
+            let coded = coded_format(f.codec).ok_or(VideoError::Unsupported)?;
             start()?;
-            let coded = match f.codec {
-                Codec::Hevc => MFVideoFormat_HEVC,
-                _ => MFVideoFormat_H264,
-            };
             let raw = if f.wide() {
                 MFVideoFormat_P010
             } else {
                 MFVideoFormat_NV12
             };
-            let input = MFT_REGISTER_TYPE_INFO {
-                guidMajorType: MFMediaType_Video,
-                guidSubtype: coded,
-            };
-            let output = MFT_REGISTER_TYPE_INFO {
-                guidMajorType: MFMediaType_Video,
-                guidSubtype: raw,
-            };
-            let mut list: *mut Option<IMFActivate> = ptr::null_mut();
-            let mut count = 0u32;
-            // SAFETY: the enumeration fills a COM-allocated array of `count`
-            // activation objects, each taken out of it before it is freed.
-            let candidates: Vec<IMFActivate> = unsafe {
-                MFTEnumEx(
-                    MFT_CATEGORY_VIDEO_DECODER,
-                    MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER,
-                    Some(&input),
-                    Some(&output),
-                    &mut list,
-                    &mut count,
-                )
-                .map_err(|_| VideoError::Unsupported)?;
-                let taken = (0..count as usize)
-                    .filter_map(|i| (*list.add(i)).take())
-                    .collect();
-                CoTaskMemFree(Some(list as *const _));
-                taken
-            };
+            let candidates = transforms(MFT_CATEGORY_VIDEO_DECODER, DECODERS, coded, raw);
             let bytes = if f.wide() { 2 } else { 1 };
             let format = Format {
                 width: f.width,
@@ -519,6 +560,7 @@ mod transform {
                         t.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
                         mft.SetInputType(0, &t, 0)?;
                         let mut stream = Stream {
+                            codec: f.codec,
                             activate: activate.clone(),
                             mft,
                             out_size: None,
@@ -583,7 +625,10 @@ mod transform {
 
         pub(crate) fn push(&mut self, packet: &Packet) -> Result<(), VideoError> {
             let sets = self.sets.take();
-            let bytes = crate::encode::nal::annex_b(&packet.data, sets.as_ref());
+            let bytes = match self.codec {
+                Codec::Av1 => temporal_unit(&packet.data, sets.as_ref()),
+                _ => Cow::Owned(nal::annex_b(&packet.data, sets.as_ref())),
+            };
             // SAFETY: a new buffer filled with the packet while locked, in a
             // sample at the packet's time.
             let sample = unsafe {
@@ -735,6 +780,18 @@ mod transform {
                 wide: f.wide,
                 transfer: f.transfer,
             })
+        }
+    }
+
+    /// The AV1 temporal unit `data` as the transform takes it, as a file's
+    /// sample: its OBUs with their sizes, led by the sequence header of
+    /// `sets` where it holds none of its own.
+    fn temporal_unit<'a>(data: &'a [u8], sets: Option<&ParameterSets>) -> Cow<'a, [u8]> {
+        match sets {
+            Some(s) if !obu::obus(data).any(|o| o.kind == obu::SEQUENCE_HEADER) => {
+                Cow::Owned([&s.sps[..], data].concat())
+            }
+            _ => Cow::Borrowed(data),
         }
     }
 

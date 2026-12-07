@@ -24,6 +24,8 @@ use os as stream_os;
 #[cfg(target_vendor = "apple")]
 use videotoolbox as stream_os;
 
+pub(crate) use stream_os::probe;
+
 #[cfg(target_vendor = "apple")]
 mod apple;
 #[cfg(target_vendor = "apple")]
