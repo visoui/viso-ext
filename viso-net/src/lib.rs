@@ -1,5 +1,5 @@
-//! `viso-net` — HTTP and WebSocket for Viso apps, over each platform's own
-//! network stack.
+//! `viso-net` — HTTP, WebSocket and WebTransport for Viso apps, over each
+//! platform's own network stack.
 //!
 //! One client, set up once — a base URL, headers, timeouts, interceptors —
 //! sends requests through URLSession on macOS and iOS, HttpURLConnection
@@ -13,7 +13,10 @@
 //! [`Response::save`], each telling its progress. A [`WebSocket`] opens
 //! through the same client and its interceptors, and sends and receives
 //! text and binary messages, those the app has not taken holding the
-//! connection back.
+//! connection back. With the `webtransport` feature a `WebTransport`
+//! session opens the same way and carries streams each way and datagrams
+//! over HTTP/3: the browser's own on the web, elsewhere QUIC the crate
+//! carries, since no platform's stack has it.
 //!
 //! ```ignore
 //! let api = viso_net::Client::builder()
@@ -42,6 +45,18 @@
 //! socket.send("hello").await?;
 //! while let Some(message) = socket.receive().await? {
 //!     show(message);
+//! }
+//! ```
+//!
+//! ```ignore
+//! let session = api.webtransport("/game").connect().await?;
+//! let (mut send, recv) = session.open_bi().await?;
+//! send.write(b"join").await?;
+//! send.finish()?;
+//! let welcome = recv.read_to_end(64 << 10).await?;
+//! session.send_datagram(&position)?;
+//! while let Some(datagram) = session.receive_datagram().await? {
+//!     show(datagram);
 //! }
 //! ```
 //!
@@ -84,6 +99,8 @@ mod response;
 mod rows;
 mod socket;
 mod timer;
+#[cfg(feature = "webtransport")]
+mod webtransport;
 
 #[cfg(target_vendor = "apple")]
 mod apple;
@@ -131,6 +148,10 @@ pub use response::Response;
 pub use rows::AsunRows;
 pub use socket::{Channel, Connecting, Link, Message, Sent, SocketBuilder, WebSocket};
 pub use timer::{Sleep, sleep};
+#[cfg(feature = "webtransport")]
+pub use webtransport::{
+    RecvStream, SendStream, WebTransport, WebTransportBuilder, WebTransportConnecting,
+};
 
 /// ASUN's media type, as text.
 pub const ASUN: &str = "application/asun";

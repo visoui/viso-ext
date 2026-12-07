@@ -27,6 +27,12 @@ pub enum Error {
     Body(String),
     /// The WebSocket closed, with the code and reason it closed with.
     Closed(u16, String),
+    /// The WebTransport session closed, by either side, with the code and
+    /// reason it closed with.
+    SessionClosed(u32, String),
+    /// A WebTransport stream was reset by the side sending it, or stopped
+    /// by the side reading it, with this code.
+    Reset(u32),
     /// The platform's network stack failed, as it says.
     Platform(String),
     /// This platform has no network stack here.
@@ -65,6 +71,8 @@ impl std::fmt::Display for Error {
             Error::Status(response) => write!(f, "the server answered {}", response.status()),
             Error::Body(said) => write!(f, "the body could not be read or written: {said}"),
             Error::Closed(code, reason) => write!(f, "the socket closed: {code} {reason}"),
+            Error::SessionClosed(code, reason) => write!(f, "the session closed: {code} {reason}"),
+            Error::Reset(code) => write!(f, "the stream was reset: {code}"),
             Error::Platform(said) => write!(f, "the network failed: {said}"),
             Error::Unsupported => f.write_str("there is no network here"),
         }

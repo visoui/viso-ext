@@ -8,7 +8,7 @@ homepage.workspace = true
 repository.workspace = true
 documentation = "https://docs.rs/viso-net"
 readme = "README.md"
-description = "HTTP for Viso apps over each platform's own network stack: an easy client with interceptors, JSON and ASUN bodies"
+description = "HTTP and WebSocket over each platform's own network stack, and WebTransport, for Viso apps: an easy client with interceptors, JSON and ASUN bodies"
 keywords = ["viso", "http", "client", "asun", "native"]
 categories.workspace = true
 
@@ -23,6 +23,8 @@ default = ["asun"]
 asun = ["dep:asun"]
 # JSON bodies through serde.
 json = ["dep:serde", "dep:serde_json"]
+# WebTransport: the browser's own, else QUIC carried in the crate.
+webtransport = ["dep:bytes", "dep:quinn", "dep:rustls", "dep:rustls-platform-verifier", "dep:tokio"]
 
 [dependencies]
 asun = { version = "1.2", optional = true }
@@ -65,6 +67,17 @@ libc.workspace = true
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WinHttp"] }
 
+# QUIC on a thread of the crate's own, for WebTransport.
+[target.'cfg(not(all(target_arch = "wasm32", target_os = "unknown")))'.dependencies]
+bytes = { workspace = true, optional = true }
+quinn = { workspace = true, optional = true, features = ["runtime-tokio", "rustls-ring"] }
+rustls = { workspace = true, optional = true, features = ["std", "ring"] }
+tokio = { workspace = true, optional = true, features = ["rt", "net", "time", "sync"] }
+
+# The system's trust, where the crate can ask it alone.
+[target.'cfg(not(any(target_os = "android", target_arch = "wasm32")))'.dependencies]
+rustls-platform-verifier = { workspace = true, optional = true }
+
 # `fetch`, and the page's clock and timers.
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 wasm-bindgen = "0.2.128"
@@ -74,3 +87,5 @@ js-sys = "0.3"
 [dev-dependencies]
 asun = "1.2"
 serde = { version = "1", features = ["derive"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+wtransport = { workspace = true, features = ["ring", "self-signed"] }

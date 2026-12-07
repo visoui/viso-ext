@@ -135,6 +135,13 @@ impl Client {
     pub fn websocket(&self, path: &str) -> SocketBuilder {
         SocketBuilder::new(self.clone(), path)
     }
+
+    /// A WebTransport session at `path`, on the base URL as a request's
+    /// is, which must be `https`.
+    #[cfg(feature = "webtransport")]
+    pub fn webtransport(&self, path: &str) -> crate::WebTransportBuilder {
+        crate::WebTransportBuilder::new(self.clone(), path)
+    }
 }
 
 /// What a [`Client`] is made with.

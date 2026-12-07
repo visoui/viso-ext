@@ -4,8 +4,8 @@
 [![docs.rs](https://docs.rs/viso-net/badge.svg)](https://docs.rs/viso-net)
 [![license](https://img.shields.io/crates/l/viso-net.svg)](#license)
 
-HTTP and WebSocket for Viso apps, over each platform's own
-network stack.
+HTTP, WebSocket and WebTransport for Viso apps, over each
+platform's own network stack.
 
 One client, set up once — a base URL, headers, timeouts, interceptors —
 sends requests through URLSession on macOS and iOS, HttpURLConnection
@@ -19,7 +19,10 @@ in a multipart `Form`, and a body comes down into one with
 `Response::save`, each telling its progress. A `WebSocket` opens
 through the same client and its interceptors, and sends and receives
 text and binary messages, those the app has not taken holding the
-connection back.
+connection back. With the `webtransport` feature a `WebTransport`
+session opens the same way and carries streams each way and datagrams
+over HTTP/3: the browser's own on the web, elsewhere QUIC the crate
+carries, since no platform's stack has it.
 
 ```rust
 let api = viso_net::Client::builder()
@@ -51,6 +54,26 @@ while let Some(message) = socket.receive().await? {
 }
 ```
 
+```rust
+let session = api.webtransport("/game").connect().await?;
+let (mut send, recv) = session.open_bi().await?;
+send.write(b"join").await?;
+send.finish()?;
+let welcome = recv.read_to_end(64 << 10).await?;
+session.send_datagram(&position)?;
+while let Some(datagram) = session.receive_datagram().await? {
+    show(datagram);
+}
+```
+
+A datagram arrives whole or not at all, in any order; clones of a
+session share it, so one task may read datagrams while another takes
+the streams the server opens. A server of the app's own with a
+certificate of its own making is trusted by its hash
+(`.certificate_hash(hash)`), as the browser's `serverCertificateHashes`.
+The QUIC the crate carries adds about 1.6 MiB to a release build, so the
+feature is off by default.
+
 The futures need no async runtime: the transport answers from its own
 thread and wakes them, so the UI's tasks await them as they are
 (`cx.spawn_then(api.get("/me").send(), |cx, me| …)`), and so does any
@@ -69,6 +92,8 @@ the developer's machine.
 ```toml
 [dependencies]
 viso-net = "0.1"
+# With WebTransport:
+# viso-net = { version = "0.1", features = ["webtransport"] }
 ```
 
 ## License
