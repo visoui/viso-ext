@@ -210,6 +210,19 @@ impl LocalVideo {
         self.video.stats()
     }
 
+    /// Its id in this side's descriptions (`a=msid`), which the other side
+    /// knows it by.
+    pub fn track_id(&self) -> String {
+        self.video.track_id()
+    }
+
+    /// Stops it for good: its encoder ends, and the next offer
+    /// ([`Event::NegotiationNeeded`](crate::Event::NegotiationNeeded) asks
+    /// for one) tells the other side it sends no more.
+    pub fn stop(&self) {
+        self.video.stop();
+    }
+
     /// Sends what the cameras capture, while the tap is held: the pictures
     /// of the camera a `CameraView`, or a `video` view of a camera, plays.
     // Until the web carries pictures, a track there is never had.
@@ -312,6 +325,17 @@ impl RemoteVideo {
     /// What it received so far.
     pub fn stats(&self) -> VideoStats {
         self.video.stats()
+    }
+
+    /// The stream the other side puts it in, as its description names it
+    /// (`a=msid`): tracks of one stream are of one source.
+    pub fn stream_id(&self) -> &str {
+        self.video.stream_id()
+    }
+
+    /// Its id in the other side's description.
+    pub fn track_id(&self) -> &str {
+        self.video.track_id()
     }
 
     /// Shows it in the framework's `video` views of `live:<name>`, for as

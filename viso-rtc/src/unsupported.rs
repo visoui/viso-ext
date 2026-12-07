@@ -116,6 +116,14 @@ impl LocalAudio {
     pub(crate) fn push(&self, _samples: &[f32], _rate: u32) {
         match *self {}
     }
+
+    pub(crate) fn track_id(&self) -> String {
+        match *self {}
+    }
+
+    pub(crate) fn stop(&self) {
+        match *self {}
+    }
 }
 
 #[derive(Clone)]
@@ -145,6 +153,14 @@ impl RemoteAudio {
     pub(crate) fn stats(&self) -> AudioStats {
         match *self {}
     }
+
+    pub(crate) fn stream_id(&self) -> &str {
+        match *self {}
+    }
+
+    pub(crate) fn track_id(&self) -> &str {
+        match *self {}
+    }
 }
 
 #[derive(Clone)]
@@ -166,6 +182,14 @@ impl LocalVideo {
     pub(crate) fn stats(&self) -> VideoStats {
         match *self {}
     }
+
+    pub(crate) fn track_id(&self) -> String {
+        match *self {}
+    }
+
+    pub(crate) fn stop(&self) {
+        match *self {}
+    }
 }
 
 #[derive(Clone)]
@@ -181,6 +205,14 @@ impl RemoteVideo {
     }
 
     pub(crate) fn stats(&self) -> VideoStats {
+        match *self {}
+    }
+
+    pub(crate) fn stream_id(&self) -> &str {
+        match *self {}
+    }
+
+    pub(crate) fn track_id(&self) -> &str {
         match *self {}
     }
 

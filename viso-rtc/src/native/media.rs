@@ -13,7 +13,7 @@ use str0m::media::{
 };
 use str0m::stats::MediaEgressStats;
 
-use super::{Inner, Shared, Told};
+use super::{Ids, Inner, Shared, Told};
 use crate::audio::engine::{self, Mic};
 use crate::audio::track::{Feed, Player, Sender, TrackShared, remote};
 use crate::{AudioSource, AudioStats, Result, State};
@@ -36,6 +36,8 @@ pub(super) struct Audio {
     feed: Option<Feed>,
     player: Option<Player>,
     remote: Option<Arc<TrackShared>>,
+    /// Whether this side's track on it stopped, the next offer to say so.
+    stopping: bool,
 }
 
 /// How long a frame of sound lasts.
@@ -52,6 +54,19 @@ pub(super) enum Release {
 /// the offer being made.
 pub(super) fn offer(audio: &mut [Audio], api: &mut SdpApi<'_>) {
     for audio in audio {
+        // A track stopped sends no more on its section, which carries on
+        // with what the other side sends.
+        if std::mem::take(&mut audio.stopping)
+            && let Some(mid) = audio.mid
+        {
+            let direction = if audio.remote.is_some() {
+                Direction::RecvOnly
+            } else {
+                Direction::Inactive
+            };
+            api.set_direction(mid, direction);
+            continue;
+        }
         if audio.local.is_none() || (audio.mid.is_some() && !audio.offered) {
             continue;
         }
@@ -59,7 +74,7 @@ pub(super) fn offer(audio: &mut [Audio], api: &mut SdpApi<'_>) {
             MediaKind::Audio,
             Direction::SendRecv,
             Some(format!("viso-{}", audio.key)),
-            Some(format!("audio-{}", audio.key)),
+            Some(super::planned_track_id("audio", audio.key)),
             None,
         );
         audio.mid = Some(mid);
@@ -146,6 +161,7 @@ impl Inner {
                             feed: None,
                             player: None,
                             remote: None,
+                            stopping: false,
                         });
                         self.audio.len() - 1
                     }
@@ -315,6 +331,7 @@ impl Inner {
             feed: None,
             player: None,
             remote: None,
+            stopping: false,
         });
         if self.negotiated {
             self.tell(Told::NegotiationNeeded);
@@ -322,15 +339,42 @@ impl Inner {
         key
     }
 
+    /// Stops the local track `key`: a section negotiated says so in the
+    /// next offer, one not yet offered is let go of; the microphone is let
+    /// go of either way.
+    fn stop_audio(&mut self, key: u64) {
+        let Some(at) = self.audio.iter().position(|a| a.key == key) else {
+            return;
+        };
+        let audio = &mut self.audio[at];
+        let Some(local) = audio.local.take() else {
+            return;
+        };
+        local.ended.store(true, Ordering::Relaxed);
+        audio.sends = false;
+        self.released.push(Release::Mic(key));
+        if audio.mid.is_none() {
+            self.audio.remove(at);
+        } else {
+            audio.stopping = true;
+            if self.negotiated {
+                self.tell(Told::NegotiationNeeded);
+            }
+        }
+        self.allocate(None);
+    }
+
     /// The remote track `key`, for the app, and its player to start.
     pub(super) fn remote_audio(&mut self, key: u64) -> Option<(RemoteAudio, Option<Player>)> {
         let audio = self.audio.iter_mut().find(|a| a.key == key)?;
         let track = audio.remote.clone()?;
         let player = audio.player.take();
+        let mid = audio.mid;
         let remote = RemoteAudio {
             key,
             track,
             own: Arc::new(Mutex::new(None)),
+            ids: Arc::new(self.ids(mid).unwrap_or_default()),
         };
         Some((remote, player))
     }
@@ -430,6 +474,22 @@ impl LocalAudio {
             .unwrap_or_else(|e| e.into_inner())
             .push(samples, rate, |ts, bytes| call.send_audio(key, ts, bytes));
     }
+
+    pub(crate) fn stop(&self) {
+        if let Some(call) = self.call.upgrade() {
+            call.act(|inner| inner.stop_audio(self.key));
+        }
+    }
+
+    pub(crate) fn track_id(&self) -> String {
+        let key = self.key;
+        let negotiated = self.call.upgrade().and_then(|call| {
+            let inner = call.lock();
+            let mid = inner.audio.iter().find(|a| a.key == key)?.mid;
+            inner.ids(mid)
+        });
+        negotiated.map_or_else(|| super::planned_track_id("audio", key), |ids| ids.track)
+    }
 }
 
 /// Where a track's RTP timestamps start: anywhere, as RFC 3550 asks.
@@ -446,6 +506,7 @@ pub(crate) struct RemoteAudio {
     track: Arc<TrackShared>,
     /// Its player, once the app reads it itself.
     own: Arc<Mutex<Option<Player>>>,
+    ids: Arc<Ids>,
 }
 
 impl RemoteAudio {
@@ -501,6 +562,14 @@ impl RemoteAudio {
             Some(player) => player.pull(out, Instant::now()),
             None => out.fill(0.0),
         }
+    }
+
+    pub(crate) fn stream_id(&self) -> &str {
+        &self.ids.stream
+    }
+
+    pub(crate) fn track_id(&self) -> &str {
+        &self.ids.track
     }
 
     pub(crate) fn stats(&self) -> AudioStats {

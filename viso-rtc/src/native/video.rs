@@ -18,7 +18,7 @@ use str0m::media::{
 use str0m::rtp::rtcp::SenderInfo;
 use viso_video::H264Profile;
 
-use super::{Inner, Shared, Told};
+use super::{Ids, Inner, Shared, Told};
 use crate::video::receive::{self, Incoming, ReceiveShared};
 use crate::video::send::{self, Coded, VideoShared};
 use crate::{Result, State, VideoFrame, VideoInput, VideoStats};
@@ -63,6 +63,8 @@ pub(super) struct Video {
     /// Whether the path was last shared out with this side's track
     /// sending.
     shared_out: bool,
+    /// Whether this side's track on it stopped, the next offer to say so.
+    stopping: bool,
 }
 
 impl Video {
@@ -75,6 +77,7 @@ impl Video {
             local,
             base: first_timestamp(),
             remote: None,
+            stopping: false,
             feed: None,
             gap: false,
             shared_out: false,
@@ -157,6 +160,19 @@ fn profile_idc(params: &PayloadParams) -> Option<u8> {
 /// the offer being made.
 pub(super) fn offer(video: &mut [Video], api: &mut SdpApi<'_>) {
     for video in video {
+        // A track stopped sends no more on its section, which carries on
+        // with what the other side sends.
+        if std::mem::take(&mut video.stopping)
+            && let Some(mid) = video.mid
+        {
+            let direction = if video.remote.is_some() {
+                Direction::RecvOnly
+            } else {
+                Direction::Inactive
+            };
+            api.set_direction(mid, direction);
+            continue;
+        }
         if video.local.is_none() || (video.mid.is_some() && !video.offered) {
             continue;
         }
@@ -164,7 +180,7 @@ pub(super) fn offer(video: &mut [Video], api: &mut SdpApi<'_>) {
             MediaKind::Video,
             Direction::SendRecv,
             Some(format!("viso-{}", video.key)),
-            Some(format!("video-{}", video.key)),
+            Some(super::planned_track_id("video", video.key)),
             None,
         );
         video.mid = Some(mid);
@@ -501,11 +517,34 @@ impl Inner {
         key
     }
 
+    /// Stops the local track `key`: a section negotiated says so in the
+    /// next offer, one not yet offered is let go of.
+    fn stop_video(&mut self, key: u64) {
+        let Some(at) = self.video.iter().position(|v| v.key == key) else {
+            return;
+        };
+        let video = &mut self.video[at];
+        if let Some(local) = video.local.take() {
+            local.end();
+        }
+        video.sends = false;
+        if video.mid.is_none() {
+            self.video.remove(at);
+        } else {
+            video.stopping = true;
+            if self.negotiated {
+                self.tell(Told::NegotiationNeeded);
+            }
+        }
+        self.allocate(None);
+    }
+
     /// The remote track `key`, for the app.
     pub(super) fn remote_video(&self, key: u64) -> Option<RemoteVideo> {
         let video = self.video.iter().find(|v| v.key == key)?;
         Some(RemoteVideo {
             shared: video.remote.clone()?,
+            ids: Arc::new(self.ids(video.mid).unwrap_or_default()),
         })
     }
 }
@@ -527,6 +566,7 @@ impl Shared {
 #[derive(Clone)]
 pub(crate) struct LocalVideo {
     call: Weak<Shared>,
+    key: u64,
     shared: Arc<VideoShared>,
 }
 
@@ -555,7 +595,11 @@ impl LocalVideo {
             shared.end();
             return Err(crate::Error::Video(error.to_string()));
         }
-        Ok(LocalVideo { call: weak, shared })
+        Ok(LocalVideo {
+            call: weak,
+            key,
+            shared,
+        })
     }
 
     pub(crate) fn push(&self, frame: VideoFrame<'_>) {
@@ -579,11 +623,29 @@ impl LocalVideo {
     pub(crate) fn stats(&self) -> VideoStats {
         self.shared.counters.stats()
     }
+
+    pub(crate) fn stop(&self) {
+        self.shared.end();
+        if let Some(call) = self.call.upgrade() {
+            call.act(|inner| inner.stop_video(self.key));
+        }
+    }
+
+    pub(crate) fn track_id(&self) -> String {
+        let key = self.key;
+        let negotiated = self.call.upgrade().and_then(|call| {
+            let inner = call.lock();
+            let mid = inner.video.iter().find(|v| v.key == key)?.mid;
+            inner.ids(mid)
+        });
+        negotiated.map_or_else(|| super::planned_track_id("video", key), |ids| ids.track)
+    }
 }
 
 #[derive(Clone)]
 pub(crate) struct RemoteVideo {
     shared: Arc<ReceiveShared>,
+    ids: Arc<Ids>,
 }
 
 impl RemoteVideo {
@@ -593,6 +655,14 @@ impl RemoteVideo {
 
     pub(crate) fn size(&self) -> Option<(u32, u32)> {
         self.shared.size()
+    }
+
+    pub(crate) fn stream_id(&self) -> &str {
+        &self.ids.stream
+    }
+
+    pub(crate) fn track_id(&self) -> &str {
+        &self.ids.track
     }
 
     pub(crate) fn stats(&self) -> VideoStats {

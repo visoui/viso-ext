@@ -56,6 +56,19 @@ impl LocalAudio {
     pub fn push(&self, samples: &[f32], sample_rate: u32) {
         self.audio.push(samples, sample_rate);
     }
+
+    /// Its id in this side's descriptions (`a=msid`), which the other side
+    /// knows it by.
+    pub fn track_id(&self) -> String {
+        self.audio.track_id()
+    }
+
+    /// Stops it for good: the microphone is let go of, and the next offer
+    /// ([`Event::NegotiationNeeded`](crate::Event::NegotiationNeeded) asks
+    /// for one) tells the other side it sends no more.
+    pub fn stop(&self) {
+        self.audio.stop();
+    }
 }
 
 /// A track of sound from the other side, from [`Event::Audio`](crate::Event::Audio).
@@ -106,6 +119,17 @@ impl RemoteAudio {
     /// What its jitter buffer did so far.
     pub fn stats(&self) -> AudioStats {
         self.audio.stats()
+    }
+
+    /// The stream the other side puts it in, as its description names it
+    /// (`a=msid`): tracks of one stream are of one source.
+    pub fn stream_id(&self) -> &str {
+        self.audio.stream_id()
+    }
+
+    /// Its id in the other side's description.
+    pub fn track_id(&self) -> &str {
+        self.audio.track_id()
     }
 }
 

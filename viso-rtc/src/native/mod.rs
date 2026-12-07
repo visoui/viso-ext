@@ -41,6 +41,19 @@ use servers::Server;
 use video::{Lip, Video};
 pub(crate) use video::{LocalVideo, RemoteVideo};
 
+/// A track's ids in the description that carries it: its stream's and
+/// its own.
+#[derive(Debug, Default)]
+struct Ids {
+    stream: String,
+    track: String,
+}
+
+/// The id a local track of `kind` and `key` takes in this side's offer.
+fn planned_track_id(kind: &str, key: u64) -> String {
+    format!("{kind}-{key}")
+}
+
 /// How long a closed call keeps trying to tell the other side, where the
 /// stack cannot close it yet.
 const CLOSING: Duration = Duration::from_secs(2);
@@ -469,6 +482,16 @@ impl Inner {
     fn key(&mut self) -> u64 {
         self.next_key += 1;
         self.next_key
+    }
+
+    /// The ids the section `mid` gives its track, its stream's and its
+    /// own, where it is negotiated.
+    fn ids(&self, mid: Option<str0m::media::Mid>) -> Option<Ids> {
+        let media = self.rtc.media(mid?)?;
+        Some(Ids {
+            stream: media.stream_id().to_owned(),
+            track: media.track_id().to_owned(),
+        })
     }
 
     fn tell(&mut self, told: Told) {

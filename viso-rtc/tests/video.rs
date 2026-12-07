@@ -235,10 +235,23 @@ fn a_remote_track_plays_in_a_video_view_of_its_name() {
     // A view opened before the call waits for the name.
     let mut player = VideoPlayer::open(&VideoSource::Live("rtc-test-far".into())).unwrap();
     player.play();
-    let film_ = call([Some(VideoInput::Pictures), None], false, |_, text| {
+    let film_ = call([Some(VideoInput::Pictures), None], true, |_, text| {
         text.to_owned()
     });
-    let showing = film_.seen[1].as_ref().unwrap().show_as("rtc-test-far");
+    // The far side knows each track by the ids this side gave it.
+    let (sent, seen) = (
+        film_.video[0].as_ref().unwrap(),
+        film_.seen[1].as_ref().unwrap(),
+    );
+    assert_eq!(seen.track_id(), sent.track_id());
+    let (said, heard) = (
+        film_.audio[0].as_ref().unwrap(),
+        film_.heard[1].as_ref().unwrap(),
+    );
+    assert_eq!(heard.track_id(), said.track_id());
+    assert_ne!(heard.track_id(), seen.track_id());
+    assert!(!seen.stream_id().is_empty());
+    let showing = seen.show_as("rtc-test-far");
     let filming = film(film_.video[0].clone().unwrap(), 2.0);
     let end = Instant::now() + Duration::from_millis(2500);
     let (mut ready, mut numbers) = (None, Vec::new());
@@ -255,7 +268,8 @@ fn a_remote_track_plays_in_a_video_view_of_its_name() {
         std::thread::sleep(Duration::from_millis(4));
     }
     let pushed = filming.join().unwrap();
-    assert_eq!(ready, Some((W, H)));
+    // Told as the size the path lets the pictures come at.
+    assert_eq!(ready, film_.seen[1].as_ref().unwrap().size());
     assert!(numbers.windows(2).all(|p| p[1] > p[0]), "{numbers:?}");
     assert!(
         numbers.len() * 10 >= pushed.len() * 8,
@@ -686,6 +700,56 @@ fn a_camera_gives_up_resolution_to_a_narrow_link_and_takes_it_back() {
     assert!(at(15.0, 18.0).all(|(_, s)| s.frame_rate > 20.0));
     // And back up once it clears.
     assert!(at(24.0, 30.0).any(|(_, s)| s.height >= 540));
+    film_.peers[0].close();
+}
+
+#[test]
+fn stopped_tracks_leave_the_call() {
+    let film_ = call([Some(VideoInput::Pictures), None], true, |_, text| {
+        text.to_owned()
+    });
+    let camera = film_.video[0].clone().unwrap();
+    let filming = film(camera.clone(), 2.0);
+    std::thread::sleep(Duration::from_secs(1));
+    camera.stop();
+    // The next offer says this side sends nothing on the section.
+    loop {
+        let (side, event) = next(&film_.peers, [false; 2]);
+        if let (0, Some(Event::NegotiationNeeded)) = (side, event) {
+            break;
+        }
+    }
+    let offer = film_.peers[0].create_offer().unwrap();
+    let video = &offer[offer.find("m=video").unwrap()..];
+    assert!(
+        video.contains("a=recvonly") || video.contains("a=inactive"),
+        "{offer}"
+    );
+    let answer = film_.peers[1].accept_offer(&offer).unwrap();
+    film_.peers[0].accept_answer(&answer).unwrap();
+    filming.join().unwrap();
+    let seen = film_.seen[1].as_ref().unwrap();
+    let stopped = seen.stats().frames;
+    assert!(stopped > 10, "{stopped} pictures before the stop");
+    std::thread::sleep(Duration::from_millis(500));
+    // No picture since, a track added later going on a section of its own.
+    assert!(seen.stats().frames <= stopped + 1);
+    assert!(camera.stats().frames <= stopped + 2);
+    let again = film_.peers[0].add_video(VideoInput::Pictures).unwrap();
+    assert_ne!(again.track_id(), camera.track_id());
+    // A track of sound stops the same way.
+    let said = film_.audio[0].clone().unwrap();
+    said.stop();
+    loop {
+        let (side, event) = next(&film_.peers, [false; 2]);
+        if let (0, Some(Event::NegotiationNeeded)) = (side, event) {
+            break;
+        }
+    }
+    let offer = film_.peers[0].create_offer().unwrap();
+    let audio = &offer[offer.find("m=audio").unwrap()..offer.find("m=video").unwrap()];
+    assert!(!audio.contains("a=sendrecv"), "{offer}");
+    assert!(offer.matches("m=video").count() == 2, "{offer}");
     film_.peers[0].close();
 }
 
