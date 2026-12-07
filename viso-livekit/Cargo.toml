@@ -1,0 +1,42 @@
+[package]
+name = "viso-livekit"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/viso-livekit"
+readme = "README.md"
+description = "LiveKit rooms for Viso apps: group calls and live streams through a LiveKit server, over viso-rtc's own WebRTC"
+keywords = ["viso", "livekit", "webrtc", "sfu", "call"]
+categories.workspace = true
+
+[features]
+default = ["view"]
+# Remote tracks shown by the framework's `video` view.
+view = ["viso-rtc/view"]
+# The cameras' pictures, and a shared screen, published.
+camera = ["viso-rtc/camera"]
+screen = ["viso-rtc/screen"]
+# Access tokens made in the app, for a server of its own or for tests: an
+# app's tokens normally come from its server.
+token = ["dep:hmac", "dep:sha2"]
+
+# The signaling over viso-net's WebSocket, its messages LiveKit's own
+# protobuf; each of the room's two connections a viso-rtc peer.
+[dependencies]
+livekit-protocol.workspace = true
+prost.workspace = true
+serde_json.workspace = true
+log.workspace = true
+viso-net = { workspace = true, default-features = false }
+viso-rtc = { workspace = true, default-features = false }
+hmac = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
+
+# The tests make their own tokens.
+[dev-dependencies]
+viso-livekit = { path = ".", features = ["token"] }
+viso-net = { workspace = true, default-features = false }
+viso-rtc = { workspace = true, default-features = false }

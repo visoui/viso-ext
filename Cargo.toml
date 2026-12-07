@@ -17,6 +17,7 @@ members = [
     "viso-dir",
     "viso-file-picker",
     "viso-geolocator",
+    "viso-livekit",
     "viso-local-notification",
     "viso-map-build",
     "viso-map-nav",
@@ -55,6 +56,8 @@ viso-audio = { version = "0.1.0", path = "viso-audio" }
 viso-video = { version = "0.1.0", path = "viso-video" }
 viso-camera = { version = "0.1.0", path = "viso-camera" }
 viso-screen-capture = { version = "0.1.0", path = "viso-screen-capture" }
+viso-net = { version = "0.1.0", path = "viso-net" }
+viso-rtc = { version = "0.1.0", path = "viso-rtc" }
 # Viso's own crates, from a checkout beside this one; `cargo publish` keeps
 # only the version.
 viso-gpu = { version = "0.1.0", path = "../viso/crates/gpu" }
@@ -120,6 +123,12 @@ hmac = "0.13"
 p256 = { version = "0.14", default-features = false }
 sha1 = "0.11"
 sha2 = "0.11"
+
+# LiveKit rooms over viso-rtc: the signaling's protobuf messages, and JSON for
+# its candidates and access tokens.
+livekit-protocol = "0.11"
+prost = "0.14"
+serde_json = "1"
 
 # Linux
 zbus = { version = "5.19", default-features = false }
