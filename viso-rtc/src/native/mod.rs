@@ -889,7 +889,7 @@ impl Peer {
         Ok(Peer { shared })
     }
 
-    pub(crate) fn create_offer(&self) -> Result<String> {
+    pub(crate) async fn create_offer(&self) -> Result<String> {
         self.shared.act(|inner| {
             inner.open()?;
             let Inner {
@@ -939,7 +939,7 @@ impl Peer {
         })
     }
 
-    pub(crate) fn accept_offer(&self, offer: &str) -> Result<String> {
+    pub(crate) async fn accept_offer(&self, offer: &str) -> Result<String> {
         let parsed =
             SdpOffer::from_sdp_string(offer).map_err(|e| Error::Description(e.to_string()))?;
         self.shared.act(|inner| {
@@ -976,7 +976,7 @@ impl Peer {
         });
     }
 
-    pub(crate) fn accept_answer(&self, answer: &str) -> Result<()> {
+    pub(crate) async fn accept_answer(&self, answer: &str) -> Result<()> {
         let parsed =
             SdpAnswer::from_sdp_string(answer).map_err(|e| Error::Description(e.to_string()))?;
         self.shared.act(|inner| {

@@ -96,19 +96,22 @@ impl Peer {
     /// An offer, as SDP, for the other side's
     /// [`accept_offer`](Self::accept_offer): what the call carries now,
     /// its channels and tracks, and where this side can be reached.
-    pub fn create_offer(&self) -> Result<String> {
-        self.peer.create_offer()
+    ///
+    /// The descriptions are made at once natively; in the browser, as
+    /// its `RTCPeerConnection` makes them, a moment later.
+    pub async fn create_offer(&self) -> Result<String> {
+        self.peer.create_offer().await
     }
 
     /// Takes the other side's offer, answering it in SDP for the other
     /// side's [`accept_answer`](Self::accept_answer).
-    pub fn accept_offer(&self, offer: &str) -> Result<String> {
-        self.peer.accept_offer(offer)
+    pub async fn accept_offer(&self, offer: &str) -> Result<String> {
+        self.peer.accept_offer(offer).await
     }
 
     /// Takes the other side's answer to this side's latest offer.
-    pub fn accept_answer(&self, answer: &str) -> Result<()> {
-        self.peer.accept_answer(answer)
+    pub async fn accept_answer(&self, answer: &str) -> Result<()> {
+        self.peer.accept_answer(answer).await
     }
 
     /// Withdraws this side's offer, where its answer will not come, as

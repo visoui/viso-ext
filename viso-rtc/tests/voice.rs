@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use common::{Call, Voice};
+use common::{Call, Voice, wait};
 use viso_rtc::{AudioSource, CandidateKind, LocalAudio, Quality, RemoteAudio};
 
 const RATE: usize = 48_000;
@@ -397,10 +397,10 @@ fn a_track_added_to_a_call_is_offered_and_heard() {
     // own.
     let added = call.peers[1].add_audio(AudioSource::Samples).unwrap();
     call.until(|call| call.negotiate[1] > 0);
-    let offer = call.peers[1].create_offer().unwrap();
+    let offer = wait(call.peers[1].create_offer()).unwrap();
     assert!(offer.contains("m=audio"), "{offer}");
-    let answer = call.peers[0].accept_offer(&offer).unwrap();
-    call.peers[1].accept_answer(&answer).unwrap();
+    let answer = wait(call.peers[0].accept_offer(&offer)).unwrap();
+    wait(call.peers[1].accept_answer(&answer)).unwrap();
     call.until(|call| !call.audio[0].is_empty());
     let speaking = speak(added, 1.5, voice_like);
     let listening = listen(call.audio[0][0].clone(), 1.5);

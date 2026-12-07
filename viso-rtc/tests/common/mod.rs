@@ -97,10 +97,10 @@ impl Call {
         let b = Peer::new(b).unwrap();
         let chat = a.open_channel("chat", Delivery::Ordered).unwrap();
         assert!(!chat.is_open());
-        let offer = a.create_offer().unwrap();
+        let offer = wait(a.create_offer()).unwrap();
         assert!(offer.contains("m=application"), "{offer}");
-        let answer = b.accept_offer(&offer).unwrap();
-        a.accept_answer(&answer).unwrap();
+        let answer = wait(b.accept_offer(&offer)).unwrap();
+        wait(a.accept_answer(&answer)).unwrap();
         assert_eq!(a.state(), State::Connecting);
         let call = Call {
             peers: [a, b],
@@ -153,9 +153,9 @@ impl Call {
 
     /// `a` offers again, `b` answers.
     pub fn renegotiate(&mut self) {
-        let offer = self.peers[0].create_offer().unwrap();
-        let answer = self.peers[1].accept_offer(&offer).unwrap();
-        self.peers[0].accept_answer(&answer).unwrap();
+        let offer = wait(self.peers[0].create_offer()).unwrap();
+        let answer = wait(self.peers[1].accept_offer(&offer)).unwrap();
+        wait(self.peers[0].accept_answer(&answer)).unwrap();
     }
 }
 
@@ -188,11 +188,11 @@ impl Voice {
             peers[0].add_audio(sources[0]).unwrap(),
             peers[1].add_audio(sources[1]).unwrap(),
         ];
-        let offer = peers[0].create_offer().unwrap();
+        let offer = wait(peers[0].create_offer()).unwrap();
         assert!(offer.contains("m=audio"), "{offer}");
-        let answer = peers[1].accept_offer(&map(0, &offer)).unwrap();
+        let answer = wait(peers[1].accept_offer(&map(0, &offer))).unwrap();
         assert!(answer.contains("m=audio"), "{answer}");
-        peers[0].accept_answer(&map(1, &answer)).unwrap();
+        wait(peers[0].accept_answer(&map(1, &answer))).unwrap();
 
         let mut remote: [Option<RemoteAudio>; 2] = [None, None];
         let mut connected = [false; 2];

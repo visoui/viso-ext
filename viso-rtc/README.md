@@ -18,8 +18,8 @@ use viso_rtc::{Delivery, Event, Peer};
 
 let peer = Peer::new(Default::default())?;
 let chat = peer.open_channel("chat", Delivery::Ordered)?;
-signal.send(peer.create_offer()?).await?;
-peer.accept_answer(&signal.answer().await?)?;
+signal.send(peer.create_offer().await?).await?;
+peer.accept_answer(&signal.answer().await?).await?;
 
 while let Some(event) = peer.next_event().await {
     match event {

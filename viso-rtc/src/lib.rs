@@ -9,10 +9,10 @@
 //!
 //! let peer = Peer::new(Default::default())?;
 //! let chat = peer.open_channel("chat", Delivery::Ordered)?;
-//! signal(&peer.create_offer()?);
+//! signal(&peer.create_offer().await?);
 //! // ...the other side's answer comes back through the signaling:
 //! # let answer = String::new();
-//! peer.accept_answer(&answer)?;
+//! peer.accept_answer(&answer).await?;
 //! while let Some(event) = peer.next_event().await {
 //!     match event {
 //!         Event::Candidate(candidate) => signal(&candidate),

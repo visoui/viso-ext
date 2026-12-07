@@ -352,15 +352,21 @@ fn a_room_with_the_web_client(simulcast: bool) {
     assert!(pictures.frames > 30, "{pictures:?}");
     assert!(seen.size().is_some_and(|(w, _)| w > 0), "{pictures:?}");
 
-    // Shown small, a layer sent in layers comes at the size it fits.
+    // Shown large, then small, a video sent in layers comes in the layer
+    // that fits each: the page sends 640 × 360 and 320 × 180, and the
+    // server may start on either.
     if simulcast {
-        let full = seen.size().unwrap();
+        let sized = |fits: &dyn Fn(u32) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while !seen.size().is_some_and(|(w, _)| fits(w)) {
+                assert!(Instant::now() < deadline, "still {:?}", seen.size());
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        };
+        ada.set_video_size(&video_sid, 1280, 720).unwrap();
+        sized(&|w| w >= 640);
         ada.set_video_size(&video_sid, 160, 90).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(15);
-        while seen.size().is_some_and(|(w, _)| w >= full.0) {
-            assert!(Instant::now() < deadline, "still {:?}", seen.size());
-            std::thread::sleep(Duration::from_millis(100));
-        }
+        sized(&|w| w < 640);
         ada.set_video_size(&video_sid, 0, 0).unwrap();
     }
     // Paused, no picture comes; resumed, they come again.

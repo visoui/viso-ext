@@ -351,10 +351,10 @@ impl Session {
             match &heard {
                 Heard::Page(kind, body) => match kind.as_str() {
                     "offer" => {
-                        let answer = self.peer.accept_offer(body).unwrap();
+                        let answer = block_on(self.peer.accept_offer(body)).unwrap();
                         self.server.tell("answer", &answer);
                     }
-                    "answer" => self.peer.accept_answer(body).unwrap(),
+                    "answer" => block_on(self.peer.accept_answer(body)).unwrap(),
                     "candidate" => self.peer.add_candidate(body).unwrap(),
                     "error" => panic!("the page failed: {body}"),
                     _ => {}
@@ -436,7 +436,7 @@ fn a_page_answers_and_echoes() {
     // The page is told the offer once it asks for what it is told.
     session
         .server
-        .tell("offer", &session.peer.create_offer().unwrap());
+        .tell("offer", &block_on(session.peer.create_offer()).unwrap());
     session.until(
         "the page's answer",
         |heard| matches!(heard, Heard::Page(kind, _) if kind == "answer"),
@@ -594,7 +594,7 @@ fn a_page_answers_with_its_voice() {
     let ours = session.peer.add_audio(AudioSource::Samples).unwrap();
     session
         .server
-        .tell("offer", &session.peer.create_offer().unwrap());
+        .tell("offer", &block_on(session.peer.create_offer()).unwrap());
     voices(&session, ours);
     session.peer.close();
 }
@@ -712,7 +712,7 @@ fn a_page_answers_with_its_camera() {
     let ours = session.peer.add_video(VideoInput::Pictures).unwrap();
     session
         .server
-        .tell("offer", &session.peer.create_offer().unwrap());
+        .tell("offer", &block_on(session.peer.create_offer()).unwrap());
     pictures(&session, ours);
     session.peer.close();
 }

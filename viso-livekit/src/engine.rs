@@ -227,6 +227,8 @@ struct Engine {
     /// The publisher's offer in flight, by its id, and whether another is
     /// wanted after.
     offering: Option<u32>,
+    /// Whether the offer `offering` names is still to be made.
+    offer_wanted: bool,
     again: bool,
     offers: u32,
     /// Tracks added, awaiting the server's id, by their own; and those
@@ -331,6 +333,7 @@ pub(crate) async fn start(url: &str, token: &str, options: RoomOptions) -> Resul
         incoming: Vec::new(),
         outbox: Vec::new(),
         offering: None,
+        offer_wanted: false,
         again: false,
         offers: 0,
         pending: Vec::new(),
@@ -451,12 +454,13 @@ fn sids_of(stream: &str, track: &str) -> (String, String) {
 impl Engine {
     async fn run(mut self) {
         let reason = loop {
+            self.offer().await;
             self.flush().await;
             let woke = self.wait().await;
             let left = match woke {
                 Woke::Signal(Ok(Some(message))) => {
                     self.last_heard = Instant::now();
-                    self.signal(*message)
+                    self.signal(*message).await
                 }
                 Woke::Signal(Ok(None)) => self.lose(
                     proto::ReconnectReason::RrSignalDisconnected,
@@ -468,7 +472,7 @@ impl Engine {
                 ),
                 Woke::Reopened(opened) => {
                     self.reopening = None;
-                    self.reopened(*opened)
+                    self.reopened(*opened).await
                 }
                 Woke::Publisher(Some(event)) => self.peer_event(0, event),
                 Woke::Subscriber(Some(event)) => self.peer_event(1, event),
@@ -583,33 +587,43 @@ impl Engine {
         let _ = self.shared.events.push(event);
     }
 
-    /// Makes the publisher's offer, where no track waits for the server's
-    /// id and none is in flight; else once they are through.
+    /// Has the publisher's offer made, where no track waits for the
+    /// server's id and none is in flight; else once they are through.
     fn negotiate(&mut self) {
         if !self.pending.is_empty() || self.offering.is_some() {
             self.again = true;
             return;
         }
         self.again = false;
-        match self.publisher.create_offer() {
-            Ok(sdp) => {
-                self.offers += 1;
-                self.offering = Some(self.offers);
-                self.outbox.push(Request::Offer(proto::SessionDescription {
-                    r#type: "offer".into(),
-                    sdp,
-                    id: self.offers,
-                    ..Default::default()
-                }));
+        self.offers += 1;
+        self.offering = Some(self.offers);
+        self.offer_wanted = true;
+    }
+
+    /// Makes the offer [`negotiate`](Self::negotiate) asked for.
+    async fn offer(&mut self) {
+        if !std::mem::take(&mut self.offer_wanted) {
+            return;
+        }
+        match self.publisher.create_offer().await {
+            Ok(sdp) => self.outbox.push(Request::Offer(proto::SessionDescription {
+                r#type: "offer".into(),
+                sdp,
+                id: self.offers,
+                ..Default::default()
+            })),
+            Err(error) => {
+                self.offering = None;
+                if error != viso_rtc::Error::NothingToOffer {
+                    log::warn!("viso-livekit: the publisher's offer failed: {error}");
+                }
             }
-            Err(viso_rtc::Error::NothingToOffer) => {}
-            Err(error) => log::warn!("viso-livekit: the publisher's offer failed: {error}"),
         }
     }
 
     /// A message from the server; the reason the room is left, where it
     /// is.
-    fn signal(&mut self, message: Response) -> Option<DisconnectReason> {
+    async fn signal(&mut self, message: Response) -> Option<DisconnectReason> {
         match message {
             Response::Answer(answer) => {
                 if self
@@ -617,7 +631,7 @@ impl Engine {
                     .is_some_and(|id| answer.id == 0 || answer.id == id)
                 {
                     self.offering = None;
-                    if let Err(error) = self.publisher.accept_answer(&answer.sdp) {
+                    if let Err(error) = self.publisher.accept_answer(&answer.sdp).await {
                         log::warn!("viso-livekit: the publisher's answer failed: {error}");
                     }
                     if self.again {
@@ -625,7 +639,7 @@ impl Engine {
                     }
                 }
             }
-            Response::Offer(offer) => match self.subscriber.accept_offer(&offer.sdp) {
+            Response::Offer(offer) => match self.subscriber.accept_offer(&offer.sdp).await {
                 Ok(sdp) => {
                     let answer = proto::SessionDescription {
                         r#type: "answer".into(),
@@ -1270,7 +1284,7 @@ impl Engine {
 
     /// The signal connection opened again, or not: the session goes on,
     /// as it was, once the media is back.
-    fn reopened(&mut self, opened: Result<(Signal, Response)>) -> Option<DisconnectReason> {
+    async fn reopened(&mut self, opened: Result<(Signal, Response)>) -> Option<DisconnectReason> {
         let (signal, first) = match opened {
             Ok(opened) => opened,
             // The session is gone, or the token no good.
@@ -1300,7 +1314,7 @@ impl Engine {
         match first {
             Response::Reconnect(_) => {}
             other => {
-                if let Some(reason) = self.signal(other) {
+                if let Some(reason) = self.signal(other).await {
                     return Some(reason);
                 }
             }

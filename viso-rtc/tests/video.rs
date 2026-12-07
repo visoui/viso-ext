@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use common::next;
+use common::{next, wait};
 use viso_rtc::{
     AudioSource, Config, Event, LocalAudio, LocalVideo, Matrix, Peer, Pixels, RemoteAudio,
     RemoteVideo, State, VideoFrame, VideoInput, VideoStats,
@@ -52,11 +52,11 @@ fn call(inputs: [Option<VideoInput>; 2], sound: bool, map: impl Fn(usize, &str) 
     let video = [0, 1].map(|s| inputs[s].map(|input| peers[s].add_video(input).unwrap()));
     let audio = [0, 1]
         .map(|s| (sound && sending[s]).then(|| peers[s].add_audio(AudioSource::Samples).unwrap()));
-    let offer = peers[0].create_offer().unwrap();
+    let offer = wait(peers[0].create_offer()).unwrap();
     assert!(offer.contains("m=video"), "{offer}");
-    let answer = peers[1].accept_offer(&map(0, &offer)).unwrap();
+    let answer = wait(peers[1].accept_offer(&map(0, &offer))).unwrap();
     assert!(answer.contains("m=video"), "{answer}");
-    peers[0].accept_answer(&map(1, &answer)).unwrap();
+    wait(peers[0].accept_answer(&map(1, &answer))).unwrap();
     let mut seen: [Option<RemoteVideo>; 2] = [None, None];
     let mut heard: [Option<RemoteAudio>; 2] = [None, None];
     let mut connected = [false; 2];
@@ -719,14 +719,14 @@ fn stopped_tracks_leave_the_call() {
             break;
         }
     }
-    let offer = film_.peers[0].create_offer().unwrap();
+    let offer = wait(film_.peers[0].create_offer()).unwrap();
     let video = &offer[offer.find("m=video").unwrap()..];
     assert!(
         video.contains("a=recvonly") || video.contains("a=inactive"),
         "{offer}"
     );
-    let answer = film_.peers[1].accept_offer(&offer).unwrap();
-    film_.peers[0].accept_answer(&answer).unwrap();
+    let answer = wait(film_.peers[1].accept_offer(&offer)).unwrap();
+    wait(film_.peers[0].accept_answer(&answer)).unwrap();
     filming.join().unwrap();
     let seen = film_.seen[1].as_ref().unwrap();
     // The other side's track ends with it.
@@ -748,14 +748,14 @@ fn stopped_tracks_leave_the_call() {
             break;
         }
     }
-    let offer = film_.peers[0].create_offer().unwrap();
+    let offer = wait(film_.peers[0].create_offer()).unwrap();
     let audio = &offer[offer.find("m=audio").unwrap()..offer.find("m=video").unwrap()];
     assert!(!audio.contains("a=sendrecv"), "{offer}");
     assert!(offer.matches("m=video").count() == 2, "{offer}");
     let heard = film_.heard[1].as_ref().unwrap();
     assert!(!heard.is_ended());
-    let answer = film_.peers[1].accept_offer(&offer).unwrap();
-    film_.peers[0].accept_answer(&answer).unwrap();
+    let answer = wait(film_.peers[1].accept_offer(&offer)).unwrap();
+    wait(film_.peers[0].accept_answer(&answer)).unwrap();
     assert!(heard.is_ended());
     film_.peers[0].close();
 }
@@ -771,13 +771,9 @@ fn a_shared_screen_keeps_its_size_and_gives_up_frames() {
     );
     // A screen shared once the call is on, its camera sending nothing.
     let screen = film_.peers[0].add_video(VideoInput::Screen).unwrap();
-    let offer = film_.peers[0].create_offer().unwrap();
-    let answer = film_.peers[1]
-        .accept_offer(&proxy.rewrite(0, &offer))
-        .unwrap();
-    film_.peers[0]
-        .accept_answer(&proxy.rewrite(1, &answer))
-        .unwrap();
+    let offer = wait(film_.peers[0].create_offer()).unwrap();
+    let answer = wait(film_.peers[1].accept_offer(&proxy.rewrite(0, &offer))).unwrap();
+    wait(film_.peers[0].accept_answer(&proxy.rewrite(1, &answer))).unwrap();
     let seen = loop {
         let (side, event) = next(&film_.peers, [false; 2]);
         if let (1, Some(Event::Video(video))) = (side, event) {

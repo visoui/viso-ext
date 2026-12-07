@@ -312,7 +312,7 @@ fn each_server_gives_its_candidates() {
     let _chat = peer
         .open_channel("chat", viso_rtc::Delivery::Ordered)
         .unwrap();
-    peer.create_offer().unwrap();
+    wait(peer.create_offer()).unwrap();
     let mut found = Vec::new();
     loop {
         match wait(peer.next_event()) {

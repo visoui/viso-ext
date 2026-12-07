@@ -122,13 +122,16 @@ fn dropping_a_side_closes_the_call() {
 fn what_cannot_be_taken_fails() {
     let peer = Peer::new(Default::default()).unwrap();
     assert_eq!(peer.state(), State::New);
-    assert!(matches!(peer.create_offer(), Err(Error::NothingToOffer)));
     assert!(matches!(
-        peer.accept_answer("v=0\r\n"),
+        wait(peer.create_offer()),
+        Err(Error::NothingToOffer)
+    ));
+    assert!(matches!(
+        wait(peer.accept_answer("v=0\r\n")),
         Err(Error::Description(_)) | Err(Error::NoOffer)
     ));
     assert!(matches!(
-        peer.accept_offer("nonsense"),
+        wait(peer.accept_offer("nonsense")),
         Err(Error::Description(_))
     ));
     assert!(matches!(
@@ -146,7 +149,7 @@ fn what_cannot_be_taken_fails() {
     // Its candidates wait for its first description, then come each as a
     // `candidate:` line, then the end of them.
     assert!(block_on(b.next_event(), Duration::from_millis(200)).is_none());
-    let offer = b.create_offer().unwrap();
+    let offer = wait(b.create_offer()).unwrap();
     let mut found = Vec::new();
     loop {
         match wait(b.next_event()) {
@@ -162,11 +165,11 @@ fn what_cannot_be_taken_fails() {
             .all(|c| c.starts_with("candidate:") && c.contains(" typ host"))
     );
     assert!(matches!(
-        peer.accept_answer(&offer.replace("a=setup:actpass", "a=setup:active")),
+        wait(peer.accept_answer(&offer.replace("a=setup:actpass", "a=setup:active"))),
         Err(Error::NoOffer)
     ));
     peer.close();
-    assert!(matches!(peer.create_offer(), Err(Error::Closed)));
+    assert!(matches!(wait(peer.create_offer()), Err(Error::Closed)));
     assert!(matches!(
         peer.open_channel("x", Delivery::Ordered),
         Err(Error::Closed)
