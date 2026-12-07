@@ -11,7 +11,7 @@ use std::collections::BinaryHeap;
 use std::f32::consts::TAU;
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -36,7 +36,13 @@ struct Film {
     seen: [Option<RemoteVideo>; 2],
     audio: [Option<LocalAudio>; 2],
     heard: [Option<RemoteAudio>; 2],
+    /// The other tests' calls held off while this one is on.
+    _alone: MutexGuard<'static, ()>,
 }
+
+/// Held by each call while it is on: what the tests measure is timed, and
+/// calls coding and decoding side by side would take each other's time.
+static ALONE: Mutex<()> = Mutex::new(());
 
 /// Two sides on loopback, connected: those `sending` pictures each add
 /// a track of them, from what it says, and of sound where `sound`; `map`
@@ -52,6 +58,7 @@ fn call_in(
     sound: bool,
     map: impl Fn(usize, &str) -> String,
 ) -> Film {
+    let alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
     let sending = inputs.map(|input| input.is_some());
     viso_rtc::testing::play_on_device(false);
     viso_rtc::testing::set_interfaces(Some(vec![std::net::Ipv4Addr::LOCALHOST.into()]));
@@ -95,6 +102,7 @@ fn call_in(
         seen,
         audio,
         heard,
+        _alone: alone,
     }
 }
 
@@ -321,14 +329,21 @@ fn a_remote_track_plays_in_a_video_view_of_its_name() {
         std::thread::sleep(Duration::from_millis(4));
     }
     let pushed = filming.join().unwrap();
+    let came = film_.seen[1].as_ref().unwrap().stats().frames;
     // Told as the size the path lets the pictures come at.
     assert_eq!(ready, film_.seen[1].as_ref().unwrap().size());
     assert!(numbers.windows(2).all(|p| p[1] > p[0]), "{numbers:?}");
+    // Most of the pictures come, the sender giving up some where the
+    // path seems short of room; nearly all that come are shown.
     assert!(
-        numbers.len() * 10 >= pushed.len() * 8,
-        "{} of {} shown",
-        numbers.len(),
+        came as usize * 2 >= pushed.len(),
+        "{came} of {} came",
         pushed.len()
+    );
+    assert!(
+        numbers.len() * 10 >= came as usize * 9,
+        "{} of {came} shown",
+        numbers.len()
     );
     // Withdrawn, the name shows the last picture still.
     drop(showing);
@@ -625,12 +640,14 @@ fn pictures_are_shown_in_step_with_the_sound() {
                 .expect("a beep was heard");
         from = n + RATE / 2;
         let beep = begin + Duration::from_secs_f64(n as f64 / RATE as f64);
-        let picture = shown
+        let (k, at) = *shown
             .pictures
             .iter()
             .find(|(k, _)| *k >= second * FPS)
-            .expect("the picture was shown")
-            .1;
+            .expect("the picture was shown");
+        // A picture the sender gave up is never shown: the next one stands
+        // in, brought back by the pictures between.
+        let picture = at - Duration::from_secs_f64(f64::from(k - second * FPS) / f64::from(FPS));
         let apart = picture.duration_since(beep).as_secs_f32() * 1000.0
             - beep.duration_since(picture).as_secs_f32() * 1000.0;
         eprintln!("second {second}: the picture shown {apart:+.0} ms from the beep");
@@ -864,8 +881,9 @@ fn a_shared_screen_keeps_its_size_and_gives_up_frames() {
         settled.clone().all(|(_, s)| s.frame_rate <= 16.0),
         "{samples:?}"
     );
-    // Fewer pictures on the narrow path.
-    let late = samples.iter().filter(|(t, _)| *t > 8.0);
+    // Fewer pictures on the narrow path, the rate counted over the second
+    // before each sample.
+    let late = samples.iter().filter(|(t, _)| *t > 9.0);
     assert!(
         late.clone().all(|(_, s)| s.frame_rate <= 6.0),
         "{samples:?}"
