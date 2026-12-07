@@ -19,6 +19,8 @@ if-addrs.workspace = true
 log.workspace = true
 mio = { workspace = true, features = ["os-poll", "net"] }
 turn-client-proto.workspace = true
+opus1.workspace = true
+viso-audio.workspace = true
 
 [target.'cfg(target_vendor = "apple")'.dependencies]
 str0m = { workspace = true, features = ["apple-crypto"] }

@@ -3,7 +3,7 @@
 
 use std::task::{Context, Poll};
 
-use crate::{Config, Delivery, Error, Event, Message, Result, State};
+use crate::{AudioSource, AudioStats, Config, Delivery, Error, Event, Message, Result, State};
 
 pub(crate) enum Peer {}
 
@@ -33,6 +33,10 @@ impl Peer {
     }
 
     pub(crate) fn open_channel(&self, _label: &str, _delivery: Delivery) -> Result<Channel> {
+        match *self {}
+    }
+
+    pub(crate) fn add_audio(&self, _source: AudioSource) -> Result<LocalAudio> {
         match *self {}
     }
 
@@ -78,6 +82,56 @@ impl Channel {
     }
 
     pub(crate) fn close(&self) {
+        match *self {}
+    }
+}
+
+#[derive(Clone)]
+pub(crate) enum LocalAudio {}
+
+impl LocalAudio {
+    pub(crate) fn set_muted(&self, _muted: bool) {
+        match *self {}
+    }
+
+    pub(crate) fn is_muted(&self) -> bool {
+        match *self {}
+    }
+
+    pub(crate) fn level(&self) -> f32 {
+        match *self {}
+    }
+
+    pub(crate) fn push(&self, _samples: &[f32], _rate: u32) {
+        match *self {}
+    }
+}
+
+#[derive(Clone)]
+pub(crate) enum RemoteAudio {}
+
+impl RemoteAudio {
+    pub(crate) fn set_muted(&self, _muted: bool) {
+        match *self {}
+    }
+
+    pub(crate) fn is_muted(&self) -> bool {
+        match *self {}
+    }
+
+    pub(crate) fn set_volume(&self, _volume: f32) {
+        match *self {}
+    }
+
+    pub(crate) fn level(&self) -> f32 {
+        match *self {}
+    }
+
+    pub(crate) fn read(&self, _out: &mut [f32]) {
+        match *self {}
+    }
+
+    pub(crate) fn stats(&self) -> AudioStats {
         match *self {}
     }
 }

@@ -51,6 +51,7 @@ repository = "https://github.com/visoui/viso-ext"
 cfg-if = "1.0.5"
 log = "0.4.35"
 viso-common = { version = "0.1.0", path = "viso-common" }
+viso-audio = { version = "0.1.0", path = "viso-audio" }
 # Viso's own crates, from a checkout beside this one; `cargo publish` keeps
 # only the version.
 viso-gpu = { version = "0.1.0", path = "../viso/crates/gpu" }
@@ -102,6 +103,8 @@ str0m = { version = "0.26.0", default-features = false }
 turn-client-proto = "0.8.0"
 turn = "0.17.3"
 webrtc-util = { version = "0.17.3", default-features = false }
+# Opus for calls' voice, pure Rust, decoding as libopus does.
+opus1 = "0.3.0"
 # The call's crypto where the system has none: DTLS from str0m's own DTLS
 # crate, SRTP's ciphers and hashes from RustCrypto.
 aes = "0.9"

@@ -16,11 +16,52 @@ use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
-use viso_rtc::{DataChannel, Delivery, Event, Message, Peer, State};
+use viso_rtc::{
+    AudioSource, DataChannel, Delivery, Event, LocalAudio, Message, Peer, RemoteAudio, State,
+};
 
 const PAGE: &str = r#"<!doctype html><meta charset="utf-8"><script>
-const mode = new URLSearchParams(location.search).get("mode");
+const params = new URLSearchParams(location.search);
+const mode = params.get("mode");
 const pc = new RTCPeerConnection();
+// With `voice`, the page sends a 440 Hz tone and tells what it hears.
+let ctx, spoke = false;
+const context = () => (ctx ??= new AudioContext({ sampleRate: 48000 }));
+const speak = async () => {
+  spoke = true;
+  const ctx = context();
+  await ctx.resume();
+  const tone = ctx.createOscillator();
+  tone.frequency.value = 440;
+  const gain = ctx.createGain();
+  gain.gain.value = 0.3;
+  const out = ctx.createMediaStreamDestination();
+  tone.connect(gain).connect(out);
+  tone.start();
+  pc.addTrack(out.stream.getAudioTracks()[0], out.stream);
+};
+pc.ontrack = (e) => {
+  send("track", e.track.kind);
+  const stream = new MediaStream([e.track]);
+  const element = new Audio();
+  element.srcObject = stream;
+  element.play().catch((err) => send("error", "play: " + err));
+  const ctx = context();
+  const analyser = ctx.createAnalyser();
+  analyser.fftSize = 8192;
+  ctx.createMediaStreamSource(stream).connect(analyser);
+  const bins = new Float32Array(analyser.frequencyBinCount);
+  setInterval(async () => {
+    analyser.getFloatFrequencyData(bins);
+    let peak = 1;
+    for (let i = 1; i < bins.length; i++) if (bins[i] > bins[peak]) peak = i;
+    let level = 0;
+    (await pc.getStats()).forEach((s) => {
+      if (s.type === "inbound-rtp" && s.kind === "audio") level = s.audioLevel ?? 0;
+    });
+    send("heard", (peak * ctx.sampleRate / analyser.fftSize).toFixed(1) + " " + level);
+  }, 250);
+};
 const send = (kind, body) => fetch("/send", { method: "POST", body: kind + "\n" + (body ?? "") });
 const echo = (channel) => {
   channel.binaryType = "arraybuffer";
@@ -33,6 +74,7 @@ pc.ondatachannel = (e) => { echo(e.channel); send("channel", e.channel.label + "
 pc.onconnectionstatechange = () => send("state", pc.connectionState);
 window.onerror = (m) => send("error", String(m));
 (async () => {
+  if (params.has("voice") && mode === "offer") await speak();
   if (mode === "offer") {
     echo(pc.createDataChannel("page"));
     await pc.setLocalDescription(await pc.createOffer());
@@ -46,6 +88,7 @@ window.onerror = (m) => send("error", String(m));
     try {
       if (kind === "offer") {
         await pc.setRemoteDescription({ type: "offer", sdp: body });
+        if (params.has("voice") && !spoke) await speak();
         await pc.setLocalDescription(await pc.createAnswer());
         send("answer", pc.localDescription.sdp);
       } else if (kind === "answer") {
@@ -177,6 +220,9 @@ impl Chrome {
                 "--disable-extensions",
                 // The page's candidates as addresses, not `.local` names.
                 "--disable-features=WebRtcHideLocalIpsWithMdns",
+                // Its sound starting by itself, and silent.
+                "--autoplay-policy=no-user-gesture-required",
+                "--mute-audio",
             ])
             .arg(format!("--user-data-dir={}", profile.display()))
             .arg(url)
@@ -227,6 +273,12 @@ struct Session {
 
 impl Session {
     fn open(page_offers: bool) -> Option<Session> {
+        Session::open_with(page_offers, false)
+    }
+
+    /// A call with a page that sends its voice and tells what it hears,
+    /// where `voice`.
+    fn open_with(page_offers: bool, voice: bool) -> Option<Session> {
         let Some(binary) = Chrome::find() else {
             eprintln!("no Chrome here: passed over");
             return None;
@@ -243,9 +295,10 @@ impl Session {
             }
         });
         let mode = if page_offers { "offer" } else { "answer" };
+        let voice = if voice { "&voice" } else { "" };
         let chrome = Chrome::open(
             &binary,
-            &format!("http://127.0.0.1:{}/?mode={mode}", server.port),
+            &format!("http://127.0.0.1:{}/?mode={mode}{voice}", server.port),
         );
         Some(Session {
             peer,
@@ -413,5 +466,117 @@ fn a_page_offers_and_echoes() {
         block_on(more.receive()),
         Some(Message::Text("again".into()))
     );
+    session.peer.close();
+}
+
+/// Sends a 660 Hz tone on `ours` as a microphone would, until the page
+/// hears it; reads what the page sends meanwhile, its 440 Hz tone heard
+/// here.
+fn voices(session: &Session, ours: LocalAudio) {
+    use std::f32::consts::TAU;
+    const RATE: usize = 48_000;
+    const BLOCK: usize = RATE / 100;
+    let mut theirs: Option<RemoteAudio> = None;
+    let mut connected = false;
+    session.until("the call and the page's voice", |heard| {
+        match heard {
+            Heard::Call(Event::Audio(audio)) => theirs = Some(audio.clone()),
+            Heard::Call(Event::State(State::Connected)) => connected = true,
+            _ => {}
+        }
+        connected && theirs.is_some()
+    });
+    let theirs = theirs.unwrap();
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let speaking = {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            let start = Instant::now();
+            let mut block = vec![0.0f32; BLOCK];
+            let mut k = 0;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                for (i, x) in block.iter_mut().enumerate() {
+                    *x = 0.3 * (TAU * 660.0 * (k * BLOCK + i) as f32 / RATE as f32).sin();
+                }
+                k += 1;
+                let due = start + Duration::from_millis(10 * k as u64);
+                std::thread::sleep(due.saturating_duration_since(Instant::now()));
+                ours.push(&block, RATE as u32);
+            }
+        })
+    };
+    let listening = {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            let start = Instant::now();
+            let mut heard = Vec::new();
+            let mut block = vec![0.0f32; BLOCK];
+            let mut k = 0;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                let due = start + Duration::from_millis(10 * k as u64);
+                std::thread::sleep(due.saturating_duration_since(Instant::now()));
+                theirs.read(&mut block);
+                heard.extend_from_slice(&block);
+                k += 1;
+            }
+            (heard, theirs.stats())
+        })
+    };
+    session.until("the page to hear the tone", |heard| {
+        let Heard::Page(kind, body) = heard else {
+            return false;
+        };
+        if kind != "heard" {
+            return false;
+        }
+        let mut words = body
+            .split_whitespace()
+            .map(|w| w.parse::<f32>().unwrap_or(0.0));
+        let (hz, level) = (words.next().unwrap_or(0.0), words.next().unwrap_or(0.0));
+        (650.0..670.0).contains(&hz) && level > 0.01
+    });
+    // A second more of the page's tone, to hear here.
+    std::thread::sleep(Duration::from_secs(1));
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    speaking.join().unwrap();
+    let (heard, stats) = listening.join().unwrap();
+    assert!(stats.decoded > 25, "{stats:?}");
+    let last = &heard[heard.len().saturating_sub(RATE / 2)..];
+    let coeff = 2.0 * (TAU * 440.0 / RATE as f32).cos();
+    let (mut s1, mut s2) = (0.0f32, 0.0f32);
+    for &x in last {
+        let s = x + coeff * s1 - s2;
+        s2 = s1;
+        s1 = s;
+    }
+    let power = s1 * s1 + s2 * s2 - coeff * s1 * s2;
+    let energy: f32 = last.iter().map(|x| x * x).sum();
+    let share = 2.0 * power / (last.len() as f32 * energy);
+    assert!(share > 0.5, "the page's tone is {share} of what was heard");
+}
+
+#[test]
+fn a_page_answers_with_its_voice() {
+    let Some(session) = Session::open_with(false, true) else {
+        return;
+    };
+    viso_rtc::testing::play_on_device(false);
+    let ours = session.peer.add_audio(AudioSource::Samples).unwrap();
+    session
+        .server
+        .tell("offer", &session.peer.create_offer().unwrap());
+    voices(&session, ours);
+    session.peer.close();
+}
+
+#[test]
+fn a_page_offers_its_voice() {
+    viso_rtc::testing::play_on_device(false);
+    let Some(session) = Session::open_with(true, true) else {
+        return;
+    };
+    // Added before the page's offer comes, the track goes on its section.
+    let ours = session.peer.add_audio(AudioSource::Samples).unwrap();
+    voices(&session, ours);
     session.peer.close();
 }

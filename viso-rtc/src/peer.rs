@@ -3,7 +3,7 @@
 use std::future::poll_fn;
 use std::sync::Arc;
 
-use crate::{Config, DataChannel, Delivery, Result, backend};
+use crate::{AudioSource, Config, DataChannel, Delivery, LocalAudio, RemoteAudio, Result, backend};
 
 /// Where a call is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,6 +43,9 @@ pub enum Event {
     State(State),
     /// The other side opened a data channel.
     Channel(DataChannel),
+    /// The other side sends a track of sound. It plays on the device at
+    /// once; the app keeps it to mute it, or reads it itself.
+    Audio(RemoteAudio),
     /// What the call carries changed so that the other side must hear of
     /// it, or the call is to look for a path anew: make an offer with
     /// [`create_offer`](Peer::create_offer).
@@ -114,6 +117,17 @@ impl Peer {
     pub fn open_channel(&self, label: &str, delivery: Delivery) -> Result<DataChannel> {
         let channel = self.peer.open_channel(label, delivery)?;
         Ok(DataChannel::new(channel))
+    }
+
+    /// Adds a track of sound this side sends, from `source`. Added before
+    /// the first offer or answer, it goes in it, on a section the other
+    /// side's offer has for one where there is; later, where the other side
+    /// offered such a section, it goes on that at once, else
+    /// [`Event::NegotiationNeeded`] asks for an offer. It is heard once the
+    /// call connects.
+    pub fn add_audio(&self, source: AudioSource) -> Result<LocalAudio> {
+        let audio = self.peer.add_audio(source)?;
+        Ok(LocalAudio { audio })
     }
 
     /// The next event; `None` once the call closed and every event before

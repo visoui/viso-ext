@@ -7,6 +7,7 @@ mod candidates;
 #[cfg(any(test, not(any(target_vendor = "apple", windows))))]
 mod crypto;
 mod gather;
+mod media;
 mod net;
 mod relay;
 mod servers;
@@ -22,8 +23,12 @@ use str0m::change::{SdpAnswer, SdpOffer, SdpPendingOffer};
 use str0m::channel::{ChannelConfig, ChannelId, Reliability};
 use str0m::{Candidate, Event as RtcEvent, IceConnectionState, Input, Output, Rtc};
 
-use crate::{Config, DataChannel, Delivery, Error, Event, IcePolicy, Message, Result, State};
+use crate::{
+    AudioSource, Config, DataChannel, Delivery, Error, Event, IcePolicy, Message, Result, State,
+};
 use candidates::Binding;
+use media::{Audio, Release};
+pub(crate) use media::{LocalAudio, RemoteAudio};
 use relay::Relay;
 use servers::Server;
 
@@ -122,6 +127,10 @@ struct Inner {
     carries: bool,
     channels: HashMap<u64, Chan>,
     ids: HashMap<ChannelId, u64>,
+    /// The call's audio sections.
+    audio: Vec<Audio>,
+    /// What is let go of once the lock is.
+    released: Vec<Release>,
     next_key: u64,
 }
 
@@ -131,6 +140,7 @@ enum Told {
     CandidatesDone,
     State(State),
     Channel(u64),
+    Audio(u64),
     NegotiationNeeded,
 }
 
@@ -210,6 +220,20 @@ fn wake_all(wake: Vec<Waker>) {
     }
 }
 
+/// What is done once a call's lock is let go: what waits woken, the
+/// device's sides of ended tracks let go of.
+struct After {
+    wake: Vec<Waker>,
+    released: Vec<Release>,
+}
+
+impl After {
+    fn run(self) {
+        wake_all(self.wake);
+        media::release(self.released);
+    }
+}
+
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
@@ -223,9 +247,9 @@ impl Shared {
             let mut inner = self.lock();
             let out = f(&mut inner);
             inner.drive();
-            (out, std::mem::take(&mut inner.wake))
+            (out, inner.after())
         };
-        wake_all(wake);
+        wake.run();
         net::nudge();
         out
     }
@@ -241,9 +265,9 @@ impl Shared {
                 inner.retry_writers();
                 inner.shut(now);
             }
-            std::mem::take(&mut inner.wake)
+            inner.after()
         };
-        wake_all(wake);
+        wake.run();
     }
 
     /// Runs the call's due timers; answers when the next is due, or `None`
@@ -276,14 +300,22 @@ impl Shared {
                 inner.let_go(now);
                 None
             };
-            (next, std::mem::take(&mut inner.wake))
+            (next, inner.after())
         };
-        wake_all(wake);
+        wake.run();
         next
     }
 }
 
 impl Inner {
+    /// What to do once the lock is let go.
+    fn after(&mut self) -> After {
+        After {
+            wake: std::mem::take(&mut self.wake),
+            released: std::mem::take(&mut self.released),
+        }
+    }
+
     /// Has the stack do all it asks for now: send, tell, and say when it
     /// next wants its timeout.
     fn drive(&mut self) {
@@ -361,6 +393,10 @@ impl Inner {
                 }
             }
             RtcEvent::ChannelBufferedAmountLow(_) => self.retry_writers(),
+            RtcEvent::MediaAdded(added) => self.media_added(added),
+            RtcEvent::MediaData(data) => self.media_data(data),
+            RtcEvent::MediaChanged(changed) => self.media_changed(changed),
+            RtcEvent::MediaEgressStats(stats) => self.media_egress(stats),
             RtcEvent::Closed => self.set_state(State::Closed),
             _ => {}
         }
@@ -435,6 +471,7 @@ impl Inner {
             for chan in self.channels.values_mut() {
                 chan.end(&mut self.wake);
             }
+            self.end_audio();
         }
     }
 
@@ -528,6 +565,7 @@ impl Inner {
     /// The channels of an offer that will not be answered wait again.
     fn withdraw_offer(&mut self) {
         self.offered = None;
+        self.audio_withdrawn();
         for chan in self.channels.values_mut() {
             if chan.offered {
                 if let Some(id) = chan.id.take() {
@@ -563,7 +601,15 @@ impl Peer {
         let now = Instant::now();
         let servers = servers::parse(&config.servers)?;
         let net = net::net()?;
-        let mut builder = Rtc::builder().set_sctp_max_buffered_amount(BUFFERED);
+        // Audio is handed on as it comes, the call's jitter buffer putting
+        // it in order.
+        let mut builder = Rtc::builder()
+            .set_sctp_max_buffered_amount(BUFFERED)
+            .set_reordering_size_audio(0)
+            // The other side's reports of loss each second, for the
+            // encoder.
+            .set_rtcp_report_interval_audio(Duration::from_secs(1))
+            .set_stats_interval(Some(Duration::from_secs(1)));
         // The path is checked each second, and taken as lost some five
         // seconds after it last answered, as browsers do.
         builder.set_max_stun_rto(CONSENT);
@@ -634,6 +680,8 @@ impl Peer {
                 carries: false,
                 channels: HashMap::new(),
                 ids: HashMap::new(),
+                audio: Vec::new(),
+                released: Vec::new(),
                 next_key: 0,
             }),
         });
@@ -671,6 +719,7 @@ impl Peer {
                 channels,
                 ids,
                 restart,
+                audio,
                 ..
             } = &mut *inner;
             let mut api = rtc.sdp_api();
@@ -689,6 +738,7 @@ impl Peer {
                 chan.offered = true;
                 ids.insert(id, *key);
             }
+            media::offer(audio, &mut api);
             match api.apply() {
                 Some((offer, pending)) => {
                     inner.offered = Some(pending);
@@ -750,6 +800,7 @@ impl Peer {
             for chan in inner.channels.values_mut() {
                 chan.offered = false;
             }
+            inner.audio_answered();
             inner.negotiated = true;
             inner.carries |= carries_channels(answer);
             inner.remotes_in(answer, Instant::now());
@@ -809,6 +860,10 @@ impl Peer {
         })
     }
 
+    pub(crate) fn add_audio(&self, source: AudioSource) -> Result<LocalAudio> {
+        LocalAudio::add(&self.shared, source)
+    }
+
     pub(crate) fn poll_event(&self, cx: &mut Context<'_>) -> Poll<Option<Event>> {
         let mut inner = self.shared.lock();
         let Some(told) = inner.events.pop_front() else {
@@ -818,7 +873,7 @@ impl Peer {
             inner.reader = Some(cx.waker().clone());
             return Poll::Pending;
         };
-        Poll::Ready(Some(match told {
+        let event = match told {
             Told::Candidate(candidate) => Event::Candidate(candidate),
             Told::CandidatesDone => Event::CandidatesDone,
             Told::State(state) => Event::State(state),
@@ -826,8 +881,21 @@ impl Peer {
                 shared: self.shared.clone(),
                 key,
             })),
+            Told::Audio(key) => {
+                let Some((audio, player)) = inner.remote_audio(key) else {
+                    drop(inner);
+                    return self.poll_event(cx);
+                };
+                // The device opens with the call's lock let go.
+                drop(inner);
+                if let Some(player) = player {
+                    audio.start(player);
+                }
+                Event::Audio(crate::RemoteAudio { audio })
+            }
             Told::NegotiationNeeded => Event::NegotiationNeeded,
-        }))
+        };
+        Poll::Ready(Some(event))
     }
 
     pub(crate) fn state(&self) -> State {
@@ -886,11 +954,11 @@ impl Channel {
                 max: DataChannel::MAX_MESSAGE,
             }));
         }
-        let mut inner = self.shared.lock();
-        if inner.state == State::Closed {
+        let mut guard = self.shared.lock();
+        if guard.state == State::Closed {
             return Poll::Ready(Err(Error::Closed));
         }
-        let inner = &mut *inner;
+        let inner = &mut *guard;
         let Some(chan) = inner.channels.get_mut(&self.key) else {
             return Poll::Ready(Err(Error::ChannelClosed));
         };
@@ -906,8 +974,9 @@ impl Channel {
             Ok(true) => {
                 chan.open = true;
                 inner.drive();
-                let wake = std::mem::take(&mut inner.wake);
-                wake_all(wake);
+                let after = inner.after();
+                drop(guard);
+                after.run();
                 net::nudge();
                 Poll::Ready(Ok(()))
             }

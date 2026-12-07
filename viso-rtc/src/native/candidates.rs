@@ -588,9 +588,9 @@ impl Shared {
                 inner.ask_restart();
             }
             inner.drive();
-            std::mem::take(&mut inner.wake)
+            inner.after()
         };
-        super::wake_all(wake);
+        wake.run();
         (bound, gone)
     }
 }

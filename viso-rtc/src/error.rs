@@ -33,6 +33,9 @@ pub enum Error {
     Server(String),
     /// The WebRTC stack failed.
     Rtc(String),
+    /// The device's sound could not be opened: no microphone, or it was
+    /// not allowed.
+    Audio(String),
     /// Calls are not there on this target.
     Unsupported,
 }
@@ -54,6 +57,7 @@ impl fmt::Display for Error {
             }
             Error::Network(why) => write!(f, "no network to call over: {why}"),
             Error::Server(why) => write!(f, "the ICE server failed: {why}"),
+            Error::Audio(why) => write!(f, "the call's sound failed: {why}"),
             Error::Rtc(why) => write!(f, "WebRTC failed: {why}"),
             Error::Unsupported => f.write_str("calls are not there on this target"),
         }

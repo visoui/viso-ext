@@ -29,9 +29,12 @@
 //! whatever polls them. Its crypto is the system's on Apple platforms and
 //! Windows, and pure Rust elsewhere.
 
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+mod audio;
 mod channel;
 mod config;
 mod error;
+mod media;
 mod peer;
 
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
@@ -47,6 +50,7 @@ use unsupported as backend;
 pub use channel::{DataChannel, Delivery, Message};
 pub use config::{Config, IcePolicy, IceServer};
 pub use error::{Error, Result};
+pub use media::{AudioSource, AudioStats, LocalAudio, RemoteAudio};
 pub use peer::{Event, Peer, State};
 
 /// What the crate's tests change in it.
@@ -61,5 +65,14 @@ pub mod testing {
         super::native::set_interfaces(ips);
         #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
         let _ = ips;
+    }
+
+    /// Keeps the other sides' tracks off the device, for the app to
+    /// [`read`](crate::RemoteAudio::read), or plays them again.
+    pub fn play_on_device(on: bool) {
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        super::audio::engine::set_on_device(on);
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        let _ = on;
     }
 }

@@ -1,0 +1,463 @@
+//! The call's sound on the stack: its tracks negotiated as audio sections,
+//! what this side sends written to the stack as Opus frames, what comes
+//! handed to the tracks' players.
+
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Instant;
+
+use str0m::change::SdpApi;
+use str0m::format::Codec;
+use str0m::media::{
+    Direction, Frequency, MediaAdded, MediaChanged, MediaData, MediaKind, MediaTime, Mid,
+};
+use str0m::stats::MediaEgressStats;
+
+use super::{Inner, Shared, Told};
+use crate::audio::engine::{self, Mic};
+use crate::audio::track::{Feed, Player, Sender, TrackShared, remote};
+use crate::{AudioSource, AudioStats, Result, State};
+
+/// An audio section of the call's.
+pub(super) struct Audio {
+    pub(super) key: u64,
+    pub(super) mid: Option<Mid>,
+    /// Whether the mid is the offer's, the answer still to confirm it.
+    pub(super) offered: bool,
+    /// Whether this side may send on it, as negotiated.
+    sends: bool,
+    /// The share of what it sends the other side loses, smoothed over
+    /// its reports.
+    loss: f32,
+    /// What this side sends on it, where it sends.
+    local: Option<Arc<TrackShared>>,
+    /// What the other side sends on it, where it does: where its packets
+    /// go, and its player until the app takes the track.
+    feed: Option<Feed>,
+    player: Option<Player>,
+    remote: Option<Arc<TrackShared>>,
+}
+
+/// What is let go of once the call's lock is: the device's side of a
+/// track, which takes locks of its own.
+pub(super) enum Release {
+    Mic(u64),
+    Player(u64),
+}
+
+/// Puts the call's tracks this side sends, not yet in a description, in
+/// the offer being made.
+pub(super) fn offer(audio: &mut [Audio], api: &mut SdpApi<'_>) {
+    for audio in audio {
+        if audio.local.is_none() || (audio.mid.is_some() && !audio.offered) {
+            continue;
+        }
+        let mid = api.add_media(
+            MediaKind::Audio,
+            Direction::SendRecv,
+            Some(format!("viso-{}", audio.key)),
+            Some(format!("audio-{}", audio.key)),
+            None,
+        );
+        audio.mid = Some(mid);
+        audio.offered = true;
+    }
+}
+
+/// Lets go of what a call ended or took off.
+pub(super) fn release(released: Vec<Release>) {
+    for release in released {
+        match release {
+            Release::Mic(key) => engine::remove_mic(key),
+            Release::Player(key) => drop(engine::take(key)),
+        }
+    }
+}
+
+impl Inner {
+    /// A section the stack added, offered by either side: one of this
+    /// side's waiting tracks goes on it, and what the other side sends
+    /// on it is a track the app is told of.
+    pub(super) fn media_added(&mut self, added: MediaAdded) {
+        if added.kind != MediaKind::Audio {
+            return;
+        }
+        let at =
+            match self.audio.iter().position(|a| a.mid == Some(added.mid)) {
+                Some(at) => at,
+                None => match self.audio.iter().position(|a| {
+                    a.mid.is_none() && a.local.is_some() && added.direction.is_sending()
+                }) {
+                    Some(waiting) => {
+                        self.audio[waiting].mid = Some(added.mid);
+                        waiting
+                    }
+                    None => {
+                        let key = self.key();
+                        self.audio.push(Audio {
+                            key,
+                            mid: Some(added.mid),
+                            offered: false,
+                            sends: false,
+                            loss: 0.0,
+                            local: None,
+                            feed: None,
+                            player: None,
+                            remote: None,
+                        });
+                        self.audio.len() - 1
+                    }
+                },
+            };
+        self.negotiated_audio(at, added.direction);
+    }
+
+    /// A section's direction was negotiated, as `direction` from this
+    /// side: what the other side sends on it is a track the app is told
+    /// of, once.
+    fn negotiated_audio(&mut self, at: usize, direction: Direction) {
+        let audio = &mut self.audio[at];
+        audio.sends = direction.is_sending();
+        if direction.is_receiving() && audio.feed.is_none() && audio.remote.is_none() {
+            let shared = TrackShared::new();
+            let (feed, player) = remote(shared.clone());
+            audio.feed = Some(feed);
+            audio.player = Some(player);
+            audio.remote = Some(shared);
+            let key = audio.key;
+            self.tell(Told::Audio(key));
+        }
+    }
+
+    /// A section's direction changed in a later negotiation.
+    pub(super) fn media_changed(&mut self, changed: MediaChanged) {
+        if let Some(at) = self.audio.iter().position(|a| a.mid == Some(changed.mid)) {
+            self.negotiated_audio(at, changed.direction);
+        }
+    }
+
+    /// A packet came on an audio section.
+    pub(super) fn media_data(&mut self, data: MediaData) {
+        let Some(feed) = self
+            .audio
+            .iter_mut()
+            .find(|a| a.mid == Some(data.mid))
+            .and_then(|a| a.feed.as_mut())
+        else {
+            return;
+        };
+        feed.deliver(data.time.numer() as u32, data.network_time, &data.data);
+    }
+
+    /// The other side reported how much of a section's packets it lost:
+    /// the encoder sends as much redundancy as that asks.
+    pub(super) fn media_egress(&mut self, stats: MediaEgressStats) {
+        let Some(loss) = stats.loss else {
+            return;
+        };
+        let Some(audio) = self.audio.iter_mut().find(|a| a.mid == Some(stats.mid)) else {
+            return;
+        };
+        // A second's report counts few packets: a rise is taken at once
+        // in part, a fall slowly, for the redundancy to be there as the
+        // next loss comes.
+        let weight = if loss > audio.loss { 0.5 } else { 0.1 };
+        audio.loss += (loss - audio.loss) * weight;
+        if let Some(track) = &audio.local {
+            let percent = (audio.loss * 100.0).round().clamp(0.0, 100.0) as u8;
+            track.loss.store(percent, Ordering::Relaxed);
+        }
+    }
+
+    /// Writes the frame `bytes` at RTP time `ts` of the local track `key`.
+    fn send_audio(&mut self, key: u64, ts: u64, bytes: &[u8]) {
+        if self.state != State::Connected {
+            return;
+        }
+        let Some(mid) = self.audio.iter().find(|a| a.key == key).and_then(|a| a.mid) else {
+            return;
+        };
+        let Some(writer) = self.rtc.writer(mid) else {
+            return;
+        };
+        let Some(pt) = writer
+            .payload_params()
+            .find(|p| p.spec().codec == Codec::Opus)
+            .map(|p| p.pt())
+        else {
+            return;
+        };
+        let time = MediaTime::new(ts, Frequency::FORTY_EIGHT_KHZ);
+        if let Err(error) = writer.write(pt, Instant::now(), time, bytes.to_vec()) {
+            log::debug!("viso-rtc: an audio frame was refused: {error}");
+        }
+    }
+
+    /// The offer was answered: its sections are the call's, the stack
+    /// telling nothing of those this side added.
+    pub(super) fn audio_answered(&mut self) {
+        for at in 0..self.audio.len() {
+            let audio = &mut self.audio[at];
+            if !std::mem::take(&mut audio.offered) {
+                continue;
+            }
+            let direction = audio
+                .mid
+                .and_then(|mid| self.rtc.media(mid))
+                .map(|media| media.direction());
+            if let Some(direction) = direction {
+                self.negotiated_audio(at, direction);
+            }
+        }
+    }
+
+    /// The offer will not be answered: its new sections wait again.
+    pub(super) fn audio_withdrawn(&mut self) {
+        for audio in &mut self.audio {
+            if audio.offered {
+                audio.mid = None;
+                audio.offered = false;
+            }
+        }
+    }
+
+    /// The call is over: its tracks end, and the device's sides of them
+    /// are let go of.
+    pub(super) fn end_audio(&mut self) {
+        for audio in &mut self.audio {
+            for track in audio.local.iter().chain(&audio.remote) {
+                track.ended.store(true, Ordering::Relaxed);
+            }
+            if audio.local.is_some() {
+                self.released.push(Release::Mic(audio.key));
+            }
+            if audio.remote.is_some() {
+                self.released.push(Release::Player(audio.key));
+            }
+            audio.feed = None;
+        }
+    }
+
+    /// Adds a track this side sends: on a section the other side offered
+    /// that this side sends nothing on yet, else on one the next offer
+    /// carries.
+    fn add_local_audio(&mut self, shared: Arc<TrackShared>) -> u64 {
+        if let Some(audio) = self
+            .audio
+            .iter_mut()
+            .find(|a| a.local.is_none() && a.mid.is_some() && a.sends)
+        {
+            audio.local = Some(shared);
+            return audio.key;
+        }
+        let key = self.key();
+        self.audio.push(Audio {
+            key,
+            mid: None,
+            offered: false,
+            sends: true,
+            loss: 0.0,
+            local: Some(shared),
+            feed: None,
+            player: None,
+            remote: None,
+        });
+        if self.negotiated {
+            self.tell(Told::NegotiationNeeded);
+        }
+        key
+    }
+
+    /// The remote track `key`, for the app, and its player to start.
+    pub(super) fn remote_audio(&mut self, key: u64) -> Option<(RemoteAudio, Option<Player>)> {
+        let audio = self.audio.iter_mut().find(|a| a.key == key)?;
+        let track = audio.remote.clone()?;
+        let player = audio.player.take();
+        let remote = RemoteAudio {
+            key,
+            track,
+            own: Arc::new(Mutex::new(None)),
+        };
+        Some((remote, player))
+    }
+}
+
+impl Shared {
+    /// Sends the local track `key`'s frame `bytes` at RTP time `ts`.
+    fn send_audio(&self, key: u64, ts: u64, bytes: &[u8]) {
+        let after = {
+            let mut inner = self.lock();
+            inner.send_audio(key, ts, bytes);
+            inner.drive();
+            inner.after()
+        };
+        // A call ended meanwhile lets go of the microphone, which the
+        // thread sending from it holds: another thread does.
+        if after.released.is_empty() {
+            after.run();
+        } else {
+            std::thread::spawn(move || after.run());
+        }
+        super::net::nudge();
+    }
+}
+
+/// Where a local track's samples come from.
+enum Source {
+    Microphone,
+    Samples(Box<Mutex<Sender>>),
+}
+
+#[derive(Clone)]
+pub(crate) struct LocalAudio {
+    call: Weak<Shared>,
+    key: u64,
+    track: Arc<TrackShared>,
+    source: Arc<Source>,
+}
+
+impl LocalAudio {
+    pub(super) fn add(call: &Arc<Shared>, source: AudioSource) -> Result<LocalAudio> {
+        let track = TrackShared::new();
+        let key = call.act(|inner| {
+            inner.open()?;
+            Ok(inner.add_local_audio(track.clone()))
+        })?;
+        let sender = Sender::new(track.clone(), first_timestamp());
+        let weak = Arc::downgrade(call);
+        let source = match source {
+            AudioSource::Microphone => {
+                let send = {
+                    let weak = weak.clone();
+                    Box::new(move |ts: u64, bytes: &[u8]| {
+                        if let Some(call) = weak.upgrade() {
+                            call.send_audio(key, ts, bytes);
+                        }
+                    })
+                };
+                engine::add_mic(Mic { key, sender, send })?;
+                Source::Microphone
+            }
+            AudioSource::Samples => Source::Samples(Box::new(Mutex::new(sender))),
+        };
+        Ok(LocalAudio {
+            call: weak,
+            key,
+            track,
+            source: Arc::new(source),
+        })
+    }
+
+    pub(crate) fn set_muted(&self, muted: bool) {
+        self.track.muted.store(muted, Ordering::Relaxed);
+    }
+
+    pub(crate) fn is_muted(&self) -> bool {
+        self.track.muted.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn level(&self) -> f32 {
+        self.track.level.get()
+    }
+
+    pub(crate) fn push(&self, samples: &[f32], rate: u32) {
+        let Source::Samples(sender) = &*self.source else {
+            return;
+        };
+        if self.track.ended.load(Ordering::Relaxed) {
+            return;
+        }
+        let Some(call) = self.call.upgrade() else {
+            return;
+        };
+        let key = self.key;
+        sender
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(samples, rate, |ts, bytes| call.send_audio(key, ts, bytes));
+    }
+}
+
+/// Where a track's RTP timestamps start: anywhere, as RFC 3550 asks.
+fn first_timestamp() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+    hasher.write_u8(0);
+    u64::from(hasher.finish() as u32)
+}
+
+#[derive(Clone)]
+pub(crate) struct RemoteAudio {
+    key: u64,
+    track: Arc<TrackShared>,
+    /// Its player, once the app reads it itself.
+    own: Arc<Mutex<Option<Player>>>,
+}
+
+impl RemoteAudio {
+    /// Plays the track on the device, or holds its player for the app
+    /// where the device cannot or the call is over.
+    pub(super) fn start(&self, player: Player) {
+        let held = if self.track.ended.load(Ordering::Relaxed) || !engine::on_device() {
+            Some(player)
+        } else {
+            match engine::play(self.key, player) {
+                Ok(()) => None,
+                Err((error, player)) => {
+                    log::warn!("viso-rtc: the call's sound cannot be played: {error}");
+                    Some(*player)
+                }
+            }
+        };
+        // A call ended as it started plays no more.
+        let held = held.or_else(|| {
+            self.track
+                .ended
+                .load(Ordering::Relaxed)
+                .then(|| engine::take(self.key))
+                .flatten()
+        });
+        if held.is_some() {
+            *self.own.lock().unwrap_or_else(|e| e.into_inner()) = held;
+        }
+    }
+
+    pub(crate) fn set_muted(&self, muted: bool) {
+        self.track.muted.store(muted, Ordering::Relaxed);
+    }
+
+    pub(crate) fn is_muted(&self) -> bool {
+        self.track.muted.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_volume(&self, volume: f32) {
+        self.track.volume.set(volume.max(0.0));
+    }
+
+    pub(crate) fn level(&self) -> f32 {
+        self.track.level.get()
+    }
+
+    pub(crate) fn read(&self, out: &mut [f32]) {
+        let mut own = self.own.lock().unwrap_or_else(|e| e.into_inner());
+        if own.is_none() {
+            *own = engine::take(self.key);
+        }
+        match own.as_mut() {
+            Some(player) => player.pull(out, Instant::now()),
+            None => out.fill(0.0),
+        }
+    }
+
+    pub(crate) fn stats(&self) -> AudioStats {
+        let track = &self.track;
+        AudioStats {
+            decoded: track.decoded.load(Ordering::Relaxed),
+            concealed: track.concealed.load(Ordering::Relaxed),
+            recovered: track.recovered.load(Ordering::Relaxed),
+            late: track.late.load(Ordering::Relaxed),
+            target_delay: track.target.get(),
+            delay: track.delay.get(),
+        }
+    }
+}

@@ -5,7 +5,7 @@
 [![license](https://img.shields.io/crates/l/viso-rtc.svg)](#license)
 
 Calls for Viso apps over WebRTC: a peer connection to another app, or
-to a browser, carrying data channels, peer to peer.
+to a browser, carrying voice and data channels, peer to peer.
 
 The app brings the signaling, a WebSocket of its own server's say, and
 passes through it what the call asks: one side's offer to the other,
@@ -44,6 +44,27 @@ never sent again (`Unreliable`), for state the next message replaces.
 Sending waits for the channel to open and, while more than the call
 holds is unsent, for room; a message takes up to 256 KiB, as browsers
 do.
+
+A call carries voice once a track is added: the microphone's, or
+samples the app pushes.
+
+```rust
+use viso_rtc::{AudioSource, Event};
+
+let mic = peer.add_audio(AudioSource::Microphone)?;
+// ... and among the events:
+Event::Audio(theirs) => show_speaking(theirs.level()),
+```
+
+The other side's tracks play on the device as they come, mixed; the
+app mutes or softens one, or reads it itself instead. Voice goes as
+Opus at 48 kHz, in-band FEC and DTX on, its echo cancelled where the
+platform can, and it plays through a jitter buffer of the crate's own:
+its delay follows the path's jitter, between 20 and 200 ms, slowing or
+quickening speech unnoticed to keep it, a lost packet concealed or
+recovered from the next. Over loopback a voice is heard some 60 ms
+after it is spoken. The app declares the microphone in its manifest
+(`[package.permissions] microphone`); the user is asked as it opens.
 
 Across the internet a call needs servers: STUN to learn the address
 its network shows the world, TURN to relay through where no other side
