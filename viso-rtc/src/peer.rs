@@ -1,0 +1,143 @@
+//! A peer connection: the call to one other side.
+
+use std::future::poll_fn;
+use std::sync::Arc;
+
+use crate::{DataChannel, Delivery, Result, backend};
+
+/// How a call is set up. The default calls over the networks the device
+/// is on.
+#[derive(Debug, Clone, Default)]
+#[non_exhaustive]
+pub struct Config {}
+
+impl Config {
+    /// The default setup.
+    pub fn new() -> Config {
+        Config::default()
+    }
+}
+
+/// Where a call is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    /// Not yet offered or answered.
+    New,
+    /// The descriptions were exchanged; the two sides look for a path to
+    /// each other.
+    Connecting,
+    /// Up: channels and tracks carry.
+    Connected,
+    /// The path went quiet; it may come back.
+    Disconnected,
+    /// No path was found, or the one there was stayed lost.
+    Failed,
+    /// Closed by either side. Nothing comes after it.
+    Closed,
+}
+
+/// What a call tells the app, from [`Peer::next_event`].
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum Event {
+    /// A candidate of this side's, to send to the other through the
+    /// signaling, for its [`add_candidate`](Peer::add_candidate). They
+    /// come once this side made its first description, offer or answer, so
+    /// that the other side has one when they arrive; a description made
+    /// after a candidate was found carries it as well, and the other side
+    /// taking it twice is harmless.
+    Candidate(String),
+    /// This side found every candidate it will.
+    CandidatesDone,
+    /// The call moved to `State`.
+    State(State),
+    /// The other side opened a data channel.
+    Channel(DataChannel),
+    /// What the call carries changed so that the other side must hear of
+    /// it: make an offer with [`create_offer`](Peer::create_offer).
+    NegotiationNeeded,
+}
+
+/// A peer connection, the call to one other side. Clones share it;
+/// dropping the last closes it, as [`close`](Self::close) does.
+///
+/// The app exchanges the descriptions and candidates with the other side
+/// through a signaling channel of its own: one side's
+/// [`create_offer`](Self::create_offer) goes to the other's
+/// [`accept_offer`](Self::accept_offer), whose answer comes back to
+/// [`accept_answer`](Self::accept_answer), and each side's
+/// [`Event::Candidate`]s go to the other's
+/// [`add_candidate`](Self::add_candidate).
+#[derive(Clone)]
+pub struct Peer {
+    peer: Arc<backend::Peer>,
+}
+
+impl std::fmt::Debug for Peer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Peer")
+            .field("state", &self.state())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Peer {
+    /// A call, set up by `config`, its candidates on the networks the
+    /// device is on found at once.
+    pub fn new(config: Config) -> Result<Peer> {
+        Ok(Peer {
+            peer: Arc::new(backend::Peer::new(config)?),
+        })
+    }
+
+    /// An offer, as SDP, for the other side's
+    /// [`accept_offer`](Self::accept_offer): what the call carries now,
+    /// its channels and tracks, and where this side can be reached.
+    pub fn create_offer(&self) -> Result<String> {
+        self.peer.create_offer()
+    }
+
+    /// Takes the other side's offer, answering it in SDP for the other
+    /// side's [`accept_answer`](Self::accept_answer).
+    pub fn accept_offer(&self, offer: &str) -> Result<String> {
+        self.peer.accept_offer(offer)
+    }
+
+    /// Takes the other side's answer to this side's latest offer.
+    pub fn accept_answer(&self, answer: &str) -> Result<()> {
+        self.peer.accept_answer(answer)
+    }
+
+    /// Takes a candidate of the other side's, as its `candidate:` line;
+    /// an empty one, the end of them, is taken as such. One of an address
+    /// this side cannot reach, a browser's `.local` name, is passed over.
+    pub fn add_candidate(&self, candidate: &str) -> Result<()> {
+        self.peer.add_candidate(candidate)
+    }
+
+    /// Opens a data channel named `label`, delivering as `delivery` says.
+    /// One opened before the first offer goes in it; one opened later
+    /// opens at once, where the call carries channels already, else asks
+    /// for an offer by [`Event::NegotiationNeeded`]. Sending waits for it
+    /// to open.
+    pub fn open_channel(&self, label: &str, delivery: Delivery) -> Result<DataChannel> {
+        let channel = self.peer.open_channel(label, delivery)?;
+        Ok(DataChannel::new(channel))
+    }
+
+    /// The next event; `None` once the call closed and every event before
+    /// was taken. One task takes them.
+    pub async fn next_event(&self) -> Option<Event> {
+        poll_fn(|cx| self.peer.poll_event(cx)).await
+    }
+
+    /// Where the call is now.
+    pub fn state(&self) -> State {
+        self.peer.state()
+    }
+
+    /// Closes the call and its channels, telling the other side.
+    pub fn close(&self) {
+        self.peer.close();
+    }
+}

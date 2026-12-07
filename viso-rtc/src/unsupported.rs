@@ -1,0 +1,79 @@
+//! Where the crate has no calls yet: none opens, so nothing else is
+//! reached.
+
+use std::task::{Context, Poll};
+
+use crate::{Config, Delivery, Error, Event, Message, Result, State};
+
+pub(crate) enum Peer {}
+
+impl Peer {
+    pub(crate) fn new(_config: Config) -> Result<Peer> {
+        Err(Error::Unsupported)
+    }
+
+    pub(crate) fn create_offer(&self) -> Result<String> {
+        match *self {}
+    }
+
+    pub(crate) fn accept_offer(&self, _offer: &str) -> Result<String> {
+        match *self {}
+    }
+
+    pub(crate) fn accept_answer(&self, _answer: &str) -> Result<()> {
+        match *self {}
+    }
+
+    pub(crate) fn add_candidate(&self, _candidate: &str) -> Result<()> {
+        match *self {}
+    }
+
+    pub(crate) fn open_channel(&self, _label: &str, _delivery: Delivery) -> Result<Channel> {
+        match *self {}
+    }
+
+    pub(crate) fn poll_event(&self, _cx: &mut Context<'_>) -> Poll<Option<Event>> {
+        match *self {}
+    }
+
+    pub(crate) fn state(&self) -> State {
+        match *self {}
+    }
+
+    pub(crate) fn close(&self) {
+        match *self {}
+    }
+}
+
+#[derive(Clone)]
+pub(crate) enum Channel {}
+
+impl Channel {
+    pub(crate) fn label(&self) -> String {
+        match *self {}
+    }
+
+    pub(crate) fn delivery(&self) -> Delivery {
+        match *self {}
+    }
+
+    pub(crate) fn is_open(&self) -> bool {
+        match *self {}
+    }
+
+    pub(crate) fn poll_send(&self, _message: &Message, _cx: &mut Context<'_>) -> Poll<Result<()>> {
+        match *self {}
+    }
+
+    pub(crate) fn poll_receive(&self, _cx: &mut Context<'_>) -> Poll<Option<Message>> {
+        match *self {}
+    }
+
+    pub(crate) fn buffered(&self) -> usize {
+        match *self {}
+    }
+
+    pub(crate) fn close(&self) {
+        match *self {}
+    }
+}

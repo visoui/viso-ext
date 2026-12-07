@@ -20,7 +20,8 @@ Platforms: **mac** macOS · **iOS** · **And** Android · **Win** Windows ·
 
 | Crate | What it does | Platforms |
 |---|---|---|
-| [`viso-net`](viso-net) | HTTP and WebSocket client: base URL, interceptors, retries, JSON and ASUN bodies, multipart uploads, streamed downloads, cancellation, mocks | mac · iOS · And · Win · Lin · Web |
+| [`viso-net`](viso-net) | HTTP, WebSocket and WebTransport client: base URL, interceptors, retries, JSON and ASUN bodies, multipart uploads, streamed downloads, cancellation, mocks | mac · iOS · And · Win · Lin · Web |
+| [`viso-rtc`](viso-rtc) | Calls over WebRTC: peer connections and data channels, to other apps and browsers | mac · iOS · And · Win · Lin |
 | [`viso-secure-storage`](viso-secure-storage) | Small secrets in the OS credential store, scoped to the app | mac · iOS · And · Win · Lin |
 | [`viso-connectivity`](viso-connectivity) | Current connection types and a watch for changes | mac · iOS · And · Win · Lin · Web |
 | [`viso-network`](viso-network) | The Wi-Fi network's name, BSSID, addresses, subnet mask and gateway | mac · iOS · And · Win · Lin |

@@ -1,0 +1,52 @@
+[package]
+name = "viso-rtc"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/viso-rtc"
+readme = "README.md"
+description = "WebRTC calls for Viso apps: peer connections with data channels, over a network thread of the crate's own, or the browser's RTCPeerConnection"
+keywords = ["viso", "webrtc", "call", "datachannel", "p2p"]
+categories.workspace = true
+
+# WebRTC carried in the crate, its crypto the system's where there is one,
+# else pure Rust: no C toolchain on any target.
+[target.'cfg(not(all(target_arch = "wasm32", target_os = "unknown")))'.dependencies]
+if-addrs.workspace = true
+log.workspace = true
+mio = { workspace = true, features = ["os-poll", "net"] }
+
+[target.'cfg(target_vendor = "apple")'.dependencies]
+str0m = { workspace = true, features = ["apple-crypto"] }
+
+[target.'cfg(windows)'.dependencies]
+str0m = { workspace = true, features = ["wincrypto"] }
+
+# Elsewhere the crate's own pure-Rust provider: str0m's own takes in a
+# C library with its certificates.
+[target.'cfg(not(any(target_vendor = "apple", windows, target_arch = "wasm32")))'.dependencies]
+str0m.workspace = true
+aes.workspace = true
+aes-gcm.workspace = true
+ctr.workspace = true
+dimpl = { workspace = true, features = ["rust-crypto"] }
+getrandom.workspace = true
+hmac.workspace = true
+p256 = { workspace = true, features = ["ecdsa", "pkcs8", "alloc"] }
+sha1.workspace = true
+sha2.workspace = true
+
+# The pure-Rust provider, tested where the system's is the one taken.
+[target.'cfg(any(target_vendor = "apple", windows))'.dev-dependencies]
+aes.workspace = true
+aes-gcm.workspace = true
+ctr.workspace = true
+dimpl = { workspace = true, features = ["rust-crypto"] }
+getrandom.workspace = true
+hmac.workspace = true
+p256 = { workspace = true, features = ["ecdsa", "pkcs8", "alloc"] }
+sha1.workspace = true
+sha2.workspace = true

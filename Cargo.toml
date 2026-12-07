@@ -27,6 +27,7 @@ members = [
     "viso-print",
     "viso-push",
     "viso-pty",
+    "viso-rtc",
     "viso-screen-capture",
     "viso-secure-storage",
     "viso-sensors",
@@ -92,6 +93,22 @@ rustls-platform-verifier = "0.7.1"
 tokio = { version = "1.53", default-features = false }
 # A WebTransport server, for viso-net's tests.
 wtransport = { version = "0.7.2", default-features = false }
+
+# WebRTC, for viso-rtc: sans-IO, driven by the crate's own network thread.
+if-addrs = "0.15"
+mio = { version = "1.2.5", default-features = false }
+str0m = { version = "0.26.0", default-features = false }
+# The call's crypto where the system has none: DTLS from str0m's own DTLS
+# crate, SRTP's ciphers and hashes from RustCrypto.
+aes = "0.9"
+aes-gcm = { version = "0.11", default-features = false, features = ["aes"] }
+ctr = "0.10"
+dimpl = { version = "0.9.0", default-features = false }
+getrandom = "0.3"
+hmac = "0.13"
+p256 = { version = "0.14", default-features = false }
+sha1 = "0.11"
+sha2 = "0.11"
 
 # Linux
 zbus = { version = "5.19", default-features = false }
