@@ -10,7 +10,8 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
 use viso_rtc::{
-    AudioSource, Config, DataChannel, Delivery, Event, LocalAudio, Peer, RemoteAudio, State,
+    AudioSource, Config, DataChannel, Delivery, Event, LocalAudio, Peer, Quality, RemoteAudio,
+    State,
 };
 
 /// Runs `future` on this thread; `None` where it did not finish
@@ -70,6 +71,8 @@ pub struct Call {
     pub channels: [Vec<DataChannel>; 2],
     /// The tracks of sound each side heard of.
     pub audio: [Vec<RemoteAudio>; 2],
+    /// The qualities each side told.
+    pub quality: [Vec<Quality>; 2],
     pub candidates: [Vec<String>; 2],
     /// How many times each side told the end of its candidates.
     pub gathered: [usize; 2],
@@ -102,6 +105,7 @@ impl Call {
             states: Default::default(),
             channels: Default::default(),
             audio: Default::default(),
+            quality: Default::default(),
             candidates: Default::default(),
             gathered: [0; 2],
             negotiate: [0; 2],
@@ -127,6 +131,7 @@ impl Call {
                 Event::State(state) => self.states[side].push(state),
                 Event::Channel(channel) => self.channels[side].push(channel),
                 Event::Audio(audio) => self.audio[side].push(audio),
+                Event::Quality(quality) => self.quality[side].push(quality),
                 Event::CandidatesDone => self.gathered[side] += 1,
                 Event::NegotiationNeeded => self.negotiate[side] += 1,
                 other => panic!("unexpected {other:?}"),

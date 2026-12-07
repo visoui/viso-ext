@@ -10,13 +10,13 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::f32::consts::TAU;
 use std::net::{SocketAddr, UdpSocket};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use common::{Call, Voice};
-use viso_rtc::{AudioSource, LocalAudio, RemoteAudio};
+use viso_rtc::{AudioSource, CandidateKind, LocalAudio, Quality, RemoteAudio};
 
 const RATE: usize = 48_000;
 /// What is pushed and read at a time: 10 ms.
@@ -191,16 +191,22 @@ fn a_muted_side_sends_next_to_nothing() {
 }
 
 /// A path between the two sides that loses a share of what it carries
-/// and delays the rest each by up to some time, once impaired: each side
-/// is told the other is at the proxy's face for it.
+/// and delays the rest each by up to some time, once impaired, and
+/// carries from the first side to the second at most `limit` bytes a
+/// second where set, queueing the rest up to [`QUEUE`]: each side is told
+/// the other is at the proxy's face for it.
 struct Proxy {
     /// The addresses standing for each side, toward the other.
     faces: [SocketAddr; 2],
     /// Each side's own address.
     real: Arc<Mutex<[Option<SocketAddr>; 2]>>,
     impaired: Arc<AtomicBool>,
+    limit: Arc<AtomicU64>,
     stop: Arc<AtomicBool>,
 }
+
+/// The longest a narrow link queues what it carries before it drops it.
+const QUEUE: Duration = Duration::from_millis(300);
 
 impl Proxy {
     fn start(loss: f32, jitter: Duration) -> Proxy {
@@ -217,8 +223,10 @@ impl Proxy {
         }
         let real: Arc<Mutex<[Option<SocketAddr>; 2]>> = Arc::default();
         let impaired = Arc::new(AtomicBool::new(false));
+        let limit = Arc::new(AtomicU64::new(0));
         let stop = Arc::new(AtomicBool::new(false));
-        let (to, on, stopping) = (real.clone(), impaired.clone(), stop.clone());
+        let (to, on, narrow, stopping) =
+            (real.clone(), impaired.clone(), limit.clone(), stop.clone());
         std::thread::spawn(move || {
             let mut seed = 0x9e37_79b9_7f4a_7c15u64;
             let mut random = move || {
@@ -230,6 +238,8 @@ impl Proxy {
             let mut queue = BinaryHeap::new();
             let mut order = 0u64;
             let mut buf = [0u8; 2048];
+            // When the narrow link is free again.
+            let mut free = Instant::now();
             while !stopping.load(Ordering::Relaxed) {
                 let mut idle = true;
                 for (face, socket) in sockets.iter().enumerate() {
@@ -241,7 +251,7 @@ impl Proxy {
                             continue;
                         };
                         let now = Instant::now();
-                        let due = if on.load(Ordering::Relaxed) {
+                        let mut due = if on.load(Ordering::Relaxed) {
                             if random() < f64::from(loss) {
                                 continue;
                             }
@@ -249,6 +259,18 @@ impl Proxy {
                         } else {
                             now
                         };
+                        // The first side's face is what the second sends
+                        // to: what comes to the second's is the first's.
+                        let rate = narrow.load(Ordering::Relaxed);
+                        if face == 1 && rate > 0 {
+                            let gone =
+                                free.max(now) + Duration::from_secs_f64(len as f64 / rate as f64);
+                            if gone - now > QUEUE {
+                                continue;
+                            }
+                            free = gone;
+                            due = due.max(gone);
+                        }
                         order += 1;
                         queue.push(Reverse((due, order, 1 - face, dst, buf[..len].to_vec())));
                     }
@@ -267,6 +289,7 @@ impl Proxy {
             faces,
             real,
             impaired,
+            limit,
             stop,
         }
     }
@@ -337,6 +360,25 @@ fn a_voice_is_heard_whole_over_a_lossy_jittery_path() {
     assert!((0.04..0.2).contains(&lost), "{stats:?}");
     assert!(stats.recovered > 0, "{stats:?}");
     assert!((40.0..=150.0).contains(&stats.target_delay), "{stats:?}");
+
+    // The side hearing it sees the loss, and told its quality fell.
+    let heard = voice.peers[1].stats();
+    assert!(
+        heard
+            .received_loss
+            .is_some_and(|loss| (0.03..0.25).contains(&loss)),
+        "{heard:?}"
+    );
+    assert_ne!(heard.quality, Quality::Good, "{heard:?}");
+    let mut told = Vec::new();
+    while let Some(Some(event)) =
+        common::block_on(voice.peers[1].next_event(), Duration::from_millis(50))
+    {
+        if let viso_rtc::Event::Quality(quality) = event {
+            told.push(quality);
+        }
+    }
+    assert_eq!(told.last(), Some(&heard.quality), "{told:?}");
     voice.peers[0].close();
 }
 
@@ -362,4 +404,97 @@ fn a_track_added_to_a_call_is_offered_and_heard() {
     assert!(share > 0.4, "{share}");
     // Nothing comes the other way: the answering side sends nothing.
     assert!(call.audio[1].is_empty() || call.audio[1][0].stats().decoded == 0);
+}
+
+#[test]
+fn stats_tell_the_path_and_what_it_carries() {
+    let voice = Voice::samples(|_, text| text.to_owned());
+    let speaking = [
+        speak(voice.local[0].clone(), 3.0, voice_like),
+        speak(voice.local[1].clone(), 3.0, voice_like),
+    ];
+    let listening = [
+        listen(voice.remote[0].clone(), 3.0),
+        listen(voice.remote[1].clone(), 3.0),
+    ];
+    for thread in speaking {
+        thread.join().unwrap();
+    }
+    for thread in listening {
+        thread.join().unwrap();
+    }
+    for peer in &voice.peers {
+        let stats = peer.stats();
+        eprintln!("{stats:?}");
+        let path = stats.path.expect("a path");
+        assert_eq!(path.local_kind, CandidateKind::Host);
+        assert_eq!(path.remote_kind, CandidateKind::Host);
+        assert!(path.local.ip().is_loopback() && !path.tcp && !path.is_relayed());
+        assert!(
+            stats.rtt.is_some_and(|rtt| rtt < Duration::from_millis(50)),
+            "{stats:?}"
+        );
+        assert_eq!(stats.codecs, ["audio/opus"]);
+        assert_eq!(stats.audio_bitrate, 32_000);
+        for bitrate in [stats.send_bitrate, stats.receive_bitrate] {
+            assert!((25_000..90_000).contains(&bitrate), "{stats:?}");
+        }
+        assert!(
+            stats
+                .audio_delay
+                .is_some_and(|d| d < Duration::from_millis(100))
+        );
+        assert!(stats.jitter.is_some());
+        assert_eq!(stats.received_loss.unwrap_or(0.0), 0.0);
+        assert_eq!(stats.quality, Quality::Good);
+    }
+    voice.peers[0].close();
+}
+
+#[test]
+fn the_voice_bitrate_follows_a_narrow_link_and_recovers() {
+    let proxy = Arc::new(Proxy::start(0.0, Duration::ZERO));
+    let rewriting = proxy.clone();
+    let voice = Voice::samples(move |side, text| rewriting.rewrite(side, text));
+    let stop = Arc::new(AtomicBool::new(false));
+    let speaking = {
+        let (audio, stop) = (voice.local[0].clone(), stop.clone());
+        std::thread::spawn(move || {
+            let start = Instant::now();
+            let mut block = vec![0.0f32; BLOCK];
+            let mut k = 0;
+            while !stop.load(Ordering::Relaxed) {
+                for (i, x) in block.iter_mut().enumerate() {
+                    *x = voice_like(k * BLOCK + i);
+                }
+                k += 1;
+                let due = start + Duration::from_millis(10 * k as u64);
+                std::thread::sleep(due.saturating_duration_since(Instant::now()));
+                audio.push(&block, RATE as u32);
+            }
+        })
+    };
+    let sender = &voice.peers[0];
+    let until = |what: &str, within: u64, done: &dyn Fn(u32) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(within);
+        loop {
+            let stats = sender.stats();
+            if done(stats.audio_bitrate) {
+                eprintln!("{what}: {stats:?}");
+                return;
+            }
+            assert!(Instant::now() < deadline, "{what}: {stats:?}");
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    };
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(sender.stats().audio_bitrate, 32_000);
+    // 36 kbit/s for what carries 45 at full rate.
+    proxy.limit.store(4_500, Ordering::Relaxed);
+    until("narrowed", 15, &|bitrate| bitrate <= 22_000);
+    proxy.limit.store(0, Ordering::Relaxed);
+    until("widened", 25, &|bitrate| bitrate >= 30_000);
+    stop.store(true, Ordering::Relaxed);
+    speaking.join().unwrap();
+    voice.peers[0].close();
 }

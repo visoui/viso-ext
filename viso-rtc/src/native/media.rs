@@ -4,7 +4,7 @@
 
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use str0m::change::SdpApi;
 use str0m::format::Codec;
@@ -74,7 +74,48 @@ pub(super) fn release(released: Vec<Release>) {
     }
 }
 
+impl Audio {
+    pub(super) fn has_local(&self) -> bool {
+        self.local.is_some()
+    }
+
+    /// What this side sends on it.
+    pub(super) fn local(&self) -> Option<&Arc<TrackShared>> {
+        self.local.as_ref()
+    }
+
+    /// How far behind what the other side sends on it plays.
+    pub(super) fn delay(&self) -> Option<Duration> {
+        let remote = self.remote.as_ref()?;
+        let ms = remote.delay.get();
+        (remote.decoded.load(Ordering::Relaxed) > 0).then(|| Duration::from_secs_f32(ms / 1000.0))
+    }
+}
+
 impl Inner {
+    /// The codecs the call's sections carry, as media types.
+    pub(super) fn codecs(&mut self) -> Vec<String> {
+        let mut codecs = Vec::new();
+        let mids: Vec<Mid> = self
+            .audio
+            .iter()
+            .filter(|a| !a.offered)
+            .filter_map(|a| a.mid)
+            .collect();
+        for mid in mids {
+            let Some(writer) = self.rtc.writer(mid) else {
+                continue;
+            };
+            if let Some(params) = writer.payload_params().next() {
+                let codec = format!("audio/{}", params.spec().codec).to_lowercase();
+                if !codecs.contains(&codec) {
+                    codecs.push(codec);
+                }
+            }
+        }
+        codecs
+    }
+
     /// A section the stack added, offered by either side: one of this
     /// side's waiting tracks goes on it, and what the other side sends
     /// on it is a track the app is told of.
@@ -152,6 +193,7 @@ impl Inner {
     /// The other side reported how much of a section's packets it lost:
     /// the encoder sends as much redundancy as that asks.
     pub(super) fn media_egress(&mut self, stats: MediaEgressStats) {
+        self.sound_report(&stats);
         let Some(loss) = stats.loss else {
             return;
         };
@@ -242,6 +284,9 @@ impl Inner {
     /// that this side sends nothing on yet, else on one the next offer
     /// carries.
     fn add_local_audio(&mut self, shared: Arc<TrackShared>) -> u64 {
+        shared
+            .bitrate
+            .store(self.reports.rate.bitrate, Ordering::Relaxed);
         if let Some(audio) = self
             .audio
             .iter_mut()

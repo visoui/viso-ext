@@ -21,7 +21,9 @@ use turn::auth::{AuthHandler, generate_auth_key, generate_auth_key_algorithm};
 use turn::relay::relay_static::RelayAddressGeneratorStatic;
 use turn::server::Server;
 use turn::server::config::{ConnConfig, ServerConfig};
-use viso_rtc::{Config, Event, IcePolicy, IceServer, Message, Peer, State};
+use viso_rtc::{
+    CandidateKind, Config, Event, IcePolicy, IceServer, Message, Path, Peer, Quality, State,
+};
 
 const USER: &str = "viso";
 const PASSWORD: &str = "relay-me";
@@ -373,8 +375,26 @@ fn a_call_is_relayed_both_ways() {
         assert!(piece.len() == 16 << 10 && piece.iter().all(|b| *b == n as u8));
     }
     sender.join().unwrap();
+    for peer in &call.peers {
+        let path = path_of(peer);
+        assert_eq!(path.local_kind, CandidateKind::Relay);
+        assert_eq!(path.remote_kind, CandidateKind::Relay);
+        assert!(path.is_relayed() && !path.tcp);
+    }
     call.peers[0].close();
     call.until(|call| call.states[1].last() == Some(&State::Closed));
+}
+
+/// The path `peer` reports, once it reported one.
+fn path_of(peer: &Peer) -> Path {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(path) = peer.stats().path {
+            return path;
+        }
+        assert!(std::time::Instant::now() < deadline, "no path reported");
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 #[test]
@@ -404,6 +424,12 @@ fn a_call_is_relayed_over_tcp() {
         wait(chat.receive()),
         Some(Message::Text("back over TCP".into()))
     );
+    let path = path_of(&call.peers[0]);
+    assert!(
+        path.local_kind == CandidateKind::Relay && path.tcp,
+        "{path:?}"
+    );
+    assert!(!path_of(&call.peers[1]).tcp);
 }
 
 #[test]
@@ -463,4 +489,8 @@ fn a_call_whose_relay_is_gone_fails() {
     }
     // The side that offered asked to look for another path.
     assert!(call.negotiate[0] > 0);
+    // Each told its call bad as the path went.
+    for told in &call.quality {
+        assert_eq!(told.last(), Some(&Quality::Bad), "{told:?}");
+    }
 }

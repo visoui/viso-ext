@@ -9,8 +9,8 @@ use opus1::{
 
 use super::jitter::{self, FRAME};
 
-/// What a voice is sent at: clear wideband speech, its in-band FEC
-/// within it.
+/// What a voice is sent at unless told: clear wideband speech, its
+/// in-band FEC within it.
 const BITRATE: u32 = 32_000;
 
 /// How hard the encoder works: less on phones, as browsers do there.
@@ -27,6 +27,7 @@ const MOST_LOSS: u8 = 30;
 pub(crate) struct Encoder {
     opus: Box<OpusEncoder>,
     loss: u8,
+    bitrate: u32,
 }
 
 impl Encoder {
@@ -43,7 +44,21 @@ impl Encoder {
         let _ = opus.set_complexity(COMPLEXITY);
         opus.set_inband_fec(InbandFec::On);
         opus.set_dtx(true);
-        Encoder { opus, loss: 0 }
+        Encoder {
+            opus,
+            loss: 0,
+            bitrate: BITRATE,
+        }
+    }
+
+    /// Encodes at `bitrate` bits a second from the next frame on.
+    pub(crate) fn set_bitrate(&mut self, bitrate: u32) {
+        if bitrate != self.bitrate
+            && let Some(rate) = NonZeroU32::new(bitrate)
+        {
+            self.bitrate = bitrate;
+            self.opus.set_bitrate(Bitrate::BitsPerSecond(rate));
+        }
     }
 
     /// Tells the encoder the share of packets the other side loses, in

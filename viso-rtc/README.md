@@ -66,6 +66,15 @@ recovered from the next. Over loopback a voice is heard some 60 ms
 after it is spoken. The app declares the microphone in its manifest
 (`[package.permissions] microphone`); the user is asked as it opens.
 
+The voice's bitrate follows the path: it falls as the other side
+reports loss or a queue building, down to 16 kbit/s, and climbs back as
+the path clears, up to `Config::max_audio_bitrate` (32 kbit/s unless
+set). `Peer::stats` tells how the call is doing, second by second: the
+round trip, the loss each way, the bitrates, the jitter buffer's delay,
+the path (each end a host, server-reflexive or relayed address) and the
+codecs; `Event::Quality` tells when the path fares better or worse,
+`Good`, `Poor` or `Bad`, for the call's UI.
+
 Across the internet a call needs servers: STUN to learn the address
 its network shows the world, TURN to relay through where no other side
 can reach it, over UDP or TCP.

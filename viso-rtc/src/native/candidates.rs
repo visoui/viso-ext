@@ -321,6 +321,15 @@ impl Inner {
         for ip in candidate_ips(sdp) {
             self.remote_at(ip, now);
         }
+        let lines = sdp
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("a="))
+            .filter(|line| line.starts_with("candidate:"));
+        for line in lines {
+            if let Ok(candidate) = Candidate::from_sdp_string(line) {
+                self.reports.remote(&candidate);
+            }
+        }
     }
 
     /// Takes what came from the server of the relay at `at`, the other

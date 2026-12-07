@@ -56,6 +56,8 @@ pub(crate) struct TrackShared {
     /// The share of a local track's packets the other side loses, in
     /// percent, as it reports.
     pub(crate) loss: AtomicU8,
+    /// What a local track is encoded at, in bits a second.
+    pub(crate) bitrate: AtomicU32,
     /// The jitter buffer's doings, for a remote track: frames decoded,
     /// concealed and recovered, packets late, the delay aimed at and had.
     pub(crate) decoded: AtomicU64,
@@ -74,6 +76,7 @@ impl TrackShared {
             level: AtomicF32::new(0.0),
             ended: AtomicBool::new(false),
             loss: AtomicU8::new(0),
+            bitrate: AtomicU32::new(32_000),
             decoded: AtomicU64::new(0),
             concealed: AtomicU64::new(0),
             recovered: AtomicU64::new(0),
@@ -229,6 +232,8 @@ impl Sender {
             start += FRAME;
             self.encoder
                 .set_loss(self.shared.loss.load(Ordering::Relaxed));
+            self.encoder
+                .set_bitrate(self.shared.bitrate.load(Ordering::Relaxed));
             let level = self.meter.measure(&self.frame);
             // Muted, the encoder hears silence: what it sends of it, next
             // to nothing, keeps the other side's comfort noise going.

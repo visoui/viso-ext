@@ -36,6 +36,7 @@ mod config;
 mod error;
 mod media;
 mod peer;
+mod stats;
 
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 mod native;
@@ -52,6 +53,7 @@ pub use config::{Config, IcePolicy, IceServer};
 pub use error::{Error, Result};
 pub use media::{AudioSource, AudioStats, LocalAudio, RemoteAudio};
 pub use peer::{Event, Peer, State};
+pub use stats::{CandidateKind, Path, Quality, Stats};
 
 /// What the crate's tests change in it.
 #[doc(hidden)]

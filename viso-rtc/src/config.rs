@@ -25,6 +25,7 @@ pub struct Config {
     pub(crate) servers: Vec<IceServer>,
     pub(crate) policy: IcePolicy,
     pub(crate) timeout: Duration,
+    pub(crate) audio_bitrate: u32,
 }
 
 impl Default for Config {
@@ -33,6 +34,7 @@ impl Default for Config {
             servers: Vec::new(),
             policy: IcePolicy::All,
             timeout: Duration::from_secs(30),
+            audio_bitrate: 32_000,
         }
     }
 }
@@ -63,6 +65,15 @@ impl Config {
     /// [`Disconnected`](crate::State::Disconnected) meanwhile.
     pub fn timeout(mut self, timeout: Duration) -> Config {
         self.timeout = timeout;
+        self
+    }
+
+    /// The most a track of sound is sent at, in bits a second, from
+    /// 16 000 to 64 000: 32 000 unless set, clear speech. The call sends
+    /// less where its path carries less, down to 16 000, and more again
+    /// as it clears.
+    pub fn max_audio_bitrate(mut self, bitrate: u32) -> Config {
+        self.audio_bitrate = bitrate.clamp(16_000, 64_000);
         self
     }
 }

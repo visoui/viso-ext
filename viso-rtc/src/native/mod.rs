@@ -10,6 +10,7 @@ mod gather;
 mod media;
 mod net;
 mod relay;
+mod report;
 mod servers;
 mod stun;
 
@@ -21,15 +22,19 @@ use std::time::{Duration, Instant};
 
 use str0m::change::{SdpAnswer, SdpOffer, SdpPendingOffer};
 use str0m::channel::{ChannelConfig, ChannelId, Reliability};
+use str0m::format::CodecConfig;
+use str0m::rtp::Extension;
 use str0m::{Candidate, Event as RtcEvent, IceConnectionState, Input, Output, Rtc};
 
 use crate::{
-    AudioSource, Config, DataChannel, Delivery, Error, Event, IcePolicy, Message, Result, State,
+    AudioSource, Config, DataChannel, Delivery, Error, Event, IcePolicy, Message, Quality, Result,
+    State, Stats,
 };
 use candidates::Binding;
 use media::{Audio, Release};
 pub(crate) use media::{LocalAudio, RemoteAudio};
 use relay::Relay;
+use report::Reports;
 use servers::Server;
 
 /// How long a closed call keeps trying to tell the other side, where the
@@ -131,6 +136,8 @@ struct Inner {
     audio: Vec<Audio>,
     /// What is let go of once the lock is.
     released: Vec<Release>,
+    /// What the stack reported of the call.
+    reports: Reports,
     next_key: u64,
 }
 
@@ -141,6 +148,7 @@ enum Told {
     State(State),
     Channel(u64),
     Audio(u64),
+    Quality(Quality),
     NegotiationNeeded,
 }
 
@@ -397,6 +405,8 @@ impl Inner {
             RtcEvent::MediaData(data) => self.media_data(data),
             RtcEvent::MediaChanged(changed) => self.media_changed(changed),
             RtcEvent::MediaEgressStats(stats) => self.media_egress(stats),
+            RtcEvent::MediaIngressStats(stats) => self.media_ingress(stats),
+            RtcEvent::PeerStats(stats) => self.peer_stats(stats),
             RtcEvent::Closed => self.set_state(State::Closed),
             _ => {}
         }
@@ -462,6 +472,9 @@ impl Inner {
             _ => None,
         };
         self.tell(Told::State(state));
+        if matches!(state, State::Disconnected | State::Failed) {
+            self.set_quality(Quality::Bad);
+        }
         // The side that offered looks for another path, the other side
         // answering it.
         if state == State::Disconnected && self.offerer {
@@ -603,7 +616,19 @@ impl Peer {
         let net = net::net()?;
         // Audio is handed on as it comes, the call's jitter buffer putting
         // it in order.
+        // Opus alone, its sender told of loss by the other side's reports:
+        // no per-packet feedback, which a voice call would pay a third more
+        // for, nor the header extensions that ask for it.
+        let mut opus = CodecConfig::empty();
+        opus.enable_opus(true, false);
+        let params = opus.params().iter().cloned().map(|mut params| {
+            params.set_fb_transport_cc(false);
+            params
+        });
         let mut builder = Rtc::builder()
+            .clear_extension_map()
+            .set_extension(1, Extension::AudioLevel)
+            .set_extension(4, Extension::RtpMid)
             .set_sctp_max_buffered_amount(BUFFERED)
             .set_reordering_size_audio(0)
             // The other side's reports of loss each second, for the
@@ -612,6 +637,7 @@ impl Peer {
             .set_stats_interval(Some(Duration::from_secs(1)));
         // The path is checked each second, and taken as lost some five
         // seconds after it last answered, as browsers do.
+        *builder.codec_config() = CodecConfig::new_from_payload_params(params.collect());
         builder.set_max_stun_rto(CONSENT);
         builder.set_max_stun_retransmits(CONSENT_TRIES);
         #[cfg(not(any(target_vendor = "apple", windows)))]
@@ -682,6 +708,7 @@ impl Peer {
                 ids: HashMap::new(),
                 audio: Vec::new(),
                 released: Vec::new(),
+                reports: Reports::new(config.audio_bitrate),
                 next_key: 0,
             }),
         });
@@ -828,6 +855,7 @@ impl Peer {
         let ip = parsed.addr().ip();
         self.shared.act(|inner| {
             inner.open()?;
+            inner.reports.remote(&parsed);
             inner.rtc.add_remote_candidate(parsed);
             inner.remote_at(ip, Instant::now());
             Ok(())
@@ -893,6 +921,7 @@ impl Peer {
                 }
                 Event::Audio(crate::RemoteAudio { audio })
             }
+            Told::Quality(quality) => Event::Quality(quality),
             Told::NegotiationNeeded => Event::NegotiationNeeded,
         };
         Poll::Ready(Some(event))
@@ -900,6 +929,10 @@ impl Peer {
 
     pub(crate) fn state(&self) -> State {
         self.shared.lock().state
+    }
+
+    pub(crate) fn stats(&self) -> Stats {
+        self.shared.lock().stats()
     }
 
     pub(crate) fn close(&self) {

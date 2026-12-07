@@ -3,7 +3,9 @@
 
 use std::task::{Context, Poll};
 
-use crate::{AudioSource, AudioStats, Config, Delivery, Error, Event, Message, Result, State};
+use crate::{
+    AudioSource, AudioStats, Config, Delivery, Error, Event, Message, Result, State, Stats,
+};
 
 pub(crate) enum Peer {}
 
@@ -45,6 +47,10 @@ impl Peer {
     }
 
     pub(crate) fn state(&self) -> State {
+        match *self {}
+    }
+
+    pub(crate) fn stats(&self) -> Stats {
         match *self {}
     }
 

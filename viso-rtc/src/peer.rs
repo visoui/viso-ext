@@ -3,7 +3,10 @@
 use std::future::poll_fn;
 use std::sync::Arc;
 
-use crate::{AudioSource, Config, DataChannel, Delivery, LocalAudio, RemoteAudio, Result, backend};
+use crate::{
+    AudioSource, Config, DataChannel, Delivery, LocalAudio, Quality, RemoteAudio, Result, Stats,
+    backend,
+};
 
 /// Where a call is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +49,9 @@ pub enum Event {
     /// The other side sends a track of sound. It plays on the device at
     /// once; the app keeps it to mute it, or reads it itself.
     Audio(RemoteAudio),
+    /// The call's path fares better or worse: [`Peer::stats`] tells
+    /// more.
+    Quality(Quality),
     /// What the call carries changed so that the other side must hear of
     /// it, or the call is to look for a path anew: make an offer with
     /// [`create_offer`](Peer::create_offer).
@@ -147,6 +153,12 @@ impl Peer {
     /// Where the call is now.
     pub fn state(&self) -> State {
         self.peer.state()
+    }
+
+    /// How the call is doing: its path, what it carries each way, and
+    /// what it loses, as of the last second.
+    pub fn stats(&self) -> Stats {
+        self.peer.stats()
     }
 
     /// Closes the call and its channels, telling the other side.
