@@ -207,6 +207,28 @@ pub(super) fn h264_rank(params: &PayloadParams) -> std::cmp::Reverse<u8> {
     std::cmp::Reverse(rank)
 }
 
+/// Has the section `mid` the other side added, which this side sends
+/// on, taken by the first track of this side's waiting for one.
+pub(super) fn take_section(video: &mut [Video], mid: Mid) {
+    if video.iter().any(|v| v.mid == Some(mid)) {
+        return;
+    }
+    if let Some(waiting) = video
+        .iter_mut()
+        .find(|v| v.mid.is_none() && v.local.is_some())
+    {
+        waiting.mid = Some(mid);
+    }
+}
+
+/// The sections this side's own tracks go on, by the tracks' keys.
+pub(super) fn own(video: &[Video]) -> impl Iterator<Item = (Mid, u64)> + '_ {
+    video
+        .iter()
+        .filter(|v| v.local.is_some())
+        .filter_map(|v| Some((v.mid?, v.key)))
+}
+
 /// Puts the call's tracks this side sends, not yet in a description, in
 /// the offer being made.
 pub(super) fn offer(video: &mut [Video], api: &mut SdpApi<'_>) {
@@ -230,7 +252,7 @@ pub(super) fn offer(video: &mut [Video], api: &mut SdpApi<'_>) {
         let mid = api.add_media(
             MediaKind::Video,
             Direction::SendRecv,
-            Some(format!("viso-{}", video.key)),
+            Some(super::own_ids("video", video.key).stream),
             Some(super::planned_track_id("video", video.key)),
             None,
         );
@@ -688,13 +710,7 @@ impl LocalVideo {
     }
 
     pub(crate) fn track_id(&self) -> String {
-        let key = self.key;
-        let negotiated = self.call.upgrade().and_then(|call| {
-            let inner = call.lock();
-            let mid = inner.video.iter().find(|v| v.key == key)?.mid;
-            inner.ids(mid)
-        });
-        negotiated.map_or_else(|| super::planned_track_id("video", key), |ids| ids.track)
+        super::planned_track_id("video", self.key)
     }
 }
 

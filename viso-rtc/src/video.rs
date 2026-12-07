@@ -140,7 +140,6 @@ impl<'a> VideoFrame<'a> {
     /// The frame cut to an even size for 4:2:0, its last column or row
     /// left out where odd; `None` where its texels do not cover its size
     /// or it is smaller than 2 × 2.
-    #[cfg_attr(all(target_arch = "wasm32", target_os = "unknown"), allow(dead_code))]
     pub(crate) fn even(&self) -> Option<VideoFrame<'a>> {
         let (w, h) = (self.width as usize & !1, self.height as usize & !1);
         if w == 0 || h == 0 {
@@ -168,6 +167,72 @@ impl<'a> VideoFrame<'a> {
             height: h as u32,
             ..*self
         })
+    }
+
+    /// Writes the picture, of an even size whose texels cover it, into
+    /// `out` as RGBA rows, opaque: for a canvas.
+    #[cfg(any(test, all(target_arch = "wasm32", target_os = "unknown")))]
+    pub(crate) fn write_rgba(self, out: &mut Vec<u8>) {
+        let (w, h) = (self.width as usize, self.height as usize);
+        out.resize(w * h * 4, 0);
+        match self.pixels {
+            Pixels::Bgra { data, stride } => {
+                for (row, line) in out.chunks_exact_mut(w * 4).enumerate() {
+                    let from = &data[row * stride..][..w * 4];
+                    for (to, texel) in line
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(from.as_chunks::<4>().0)
+                    {
+                        *to = [texel[2], texel[1], texel[0], 255];
+                    }
+                }
+            }
+            Pixels::Nv12 {
+                y,
+                y_stride,
+                uv,
+                uv_stride,
+                matrix,
+                full_range,
+            } => {
+                let (kr, kb) = match matrix {
+                    Matrix::Bt601 => (0.299, 0.114),
+                    Matrix::Bt709 => (0.2126, 0.0722),
+                    Matrix::Bt2020 => (0.2627, 0.0593),
+                };
+                let kg = 1.0 - kr - kb;
+                let (luma, black, chroma) = if full_range {
+                    (1.0, 0, 1.0)
+                } else {
+                    (255.0 / 219.0, 16, 255.0 / 224.0)
+                };
+                // In 16.16 fixed point.
+                let fixed = |v: f32| (v * 65536.0).round() as i32;
+                let y_scale = fixed(luma);
+                let r_cr = fixed(2.0 * (1.0 - kr) * chroma);
+                let g_cb = fixed(2.0 * kb * (1.0 - kb) / kg * chroma);
+                let g_cr = fixed(2.0 * kr * (1.0 - kr) / kg * chroma);
+                let b_cb = fixed(2.0 * (1.0 - kb) * chroma);
+                let texel = |v: i32| ((v + 32768) >> 16).clamp(0, 255) as u8;
+                for (row, line) in out.chunks_exact_mut(w * 4).enumerate() {
+                    let lumas = &y[row * y_stride..][..w];
+                    let pairs = &uv[row / 2 * uv_stride..][..w];
+                    for (x, to) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                        let l = (i32::from(lumas[x]) - black) * y_scale;
+                        let cb = i32::from(pairs[x & !1]) - 128;
+                        let cr = i32::from(pairs[x | 1]) - 128;
+                        *to = [
+                            texel(l + r_cr * cr),
+                            texel(l - g_cb * cb - g_cr * cr),
+                            texel(l + b_cb * cb),
+                            255,
+                        ];
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -223,55 +288,56 @@ impl LocalVideo {
         self.video.stop();
     }
 
-    /// Sends what the cameras capture, while the tap is held: the pictures
-    /// of the camera a `CameraView`, or a `video` view of a camera, plays.
-    // Until the web carries pictures, a track there is never had.
-    #[cfg_attr(
-        all(target_arch = "wasm32", target_os = "unknown"),
-        allow(unreachable_code, unused_variables)
-    )]
+    /// Sends what the cameras capture, for as long as the returned
+    /// [`CameraFeed`] is held: natively, the pictures of the camera a
+    /// `CameraView`, or a `video` view of a camera, plays; in the browser,
+    /// those of the camera `getUserMedia` opens for the call, the user
+    /// asked the first time, in place of the pictures pushed.
     #[cfg(feature = "camera")]
-    pub fn send_camera(&self) -> viso_camera::Tap {
-        let track = self.clone();
-        viso_camera::tap(move |frame| {
-            let pixels = match frame.pixels {
-                viso_camera::TapPixels::Nv12 {
-                    y,
-                    y_stride,
-                    uv,
-                    uv_stride,
-                    matrix,
-                    full_range,
-                } => Pixels::Nv12 {
-                    y,
-                    y_stride,
-                    uv,
-                    uv_stride,
-                    matrix: match matrix {
-                        viso_camera::YuvMatrix::Bt601 => Matrix::Bt601,
-                        viso_camera::YuvMatrix::Bt709 => Matrix::Bt709,
-                        viso_camera::YuvMatrix::Bt2020 => Matrix::Bt2020,
+    pub fn send_camera(&self) -> CameraFeed {
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        return CameraFeed {
+            _feed: self.video.send_camera(),
+        };
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        {
+            let track = self.clone();
+            let tap = viso_camera::tap(move |frame| {
+                let pixels = match frame.pixels {
+                    viso_camera::TapPixels::Nv12 {
+                        y,
+                        y_stride,
+                        uv,
+                        uv_stride,
+                        matrix,
+                        full_range,
+                    } => Pixels::Nv12 {
+                        y,
+                        y_stride,
+                        uv,
+                        uv_stride,
+                        matrix: match matrix {
+                            viso_camera::YuvMatrix::Bt601 => Matrix::Bt601,
+                            viso_camera::YuvMatrix::Bt709 => Matrix::Bt709,
+                            viso_camera::YuvMatrix::Bt2020 => Matrix::Bt2020,
+                        },
+                        full_range,
                     },
-                    full_range,
-                },
-                viso_camera::TapPixels::Bgra { data, stride } => Pixels::Bgra { data, stride },
-            };
-            track.push(VideoFrame {
-                width: frame.width,
-                height: frame.height,
-                pixels,
-                time: frame.time,
+                    viso_camera::TapPixels::Bgra { data, stride } => Pixels::Bgra { data, stride },
+                };
+                track.push(VideoFrame {
+                    width: frame.width,
+                    height: frame.height,
+                    pixels,
+                    time: frame.time,
+                });
             });
-        })
+            CameraFeed { _tap: tap }
+        }
     }
 
     /// Captures `source` and sends it, for as long as the capture is held:
     /// a track added as [`VideoInput::Screen`] keeps its size.
-    // Until the web carries pictures, a track there is never had.
-    #[cfg_attr(
-        all(target_arch = "wasm32", target_os = "unknown"),
-        allow(unreachable_code, unused_variables)
-    )]
     #[cfg(feature = "screen")]
     pub fn send_screen(
         &self,
@@ -348,11 +414,6 @@ impl RemoteVideo {
     /// long as the returned [`Showing`] is held. A view opened before waits
     /// for it; a track shown under the same name later, as the next call's
     /// is, takes its place.
-    // Until the web carries pictures, a track there is never had.
-    #[cfg_attr(
-        all(target_arch = "wasm32", target_os = "unknown"),
-        allow(unreachable_code, unused_variables)
-    )]
     #[cfg(feature = "view")]
     pub fn show_as(&self, name: impl Into<String>) -> Showing {
         let video = self.video.clone();
@@ -360,6 +421,18 @@ impl RemoteVideo {
             id: viso_media::provide_live(name, move || video.live()),
         }
     }
+}
+
+/// The cameras' pictures going out on a local track, from
+/// [`LocalVideo::send_camera`]; dropped, they go no more.
+#[cfg(feature = "camera")]
+#[must_use = "the camera's pictures go out only while this is held"]
+#[derive(Debug)]
+pub struct CameraFeed {
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    _tap: viso_camera::Tap,
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    _feed: backend::CameraFeed,
 }
 
 /// A remote track shown under a name, from [`RemoteVideo::show_as`];
@@ -398,4 +471,55 @@ pub struct VideoStats {
     pub frame_rate: f32,
     /// What a local track is encoded at now, in bits a second.
     pub bitrate: u32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn nv12(y: u8, cb: u8, cr: u8, full_range: bool) -> [u8; 4] {
+        let (luma, pairs) = ([y; 4], [cb, cr, cb, cr]);
+        let frame = VideoFrame {
+            width: 2,
+            height: 2,
+            pixels: Pixels::Nv12 {
+                y: &luma,
+                y_stride: 2,
+                uv: &pairs,
+                uv_stride: 2,
+                matrix: Matrix::Bt709,
+                full_range,
+            },
+            time: Duration::ZERO,
+        };
+        let mut out = Vec::new();
+        frame.write_rgba(&mut out);
+        assert_eq!(out.len(), 16);
+        out[..4].try_into().unwrap()
+    }
+
+    #[test]
+    fn pictures_go_to_rgba() {
+        assert_eq!(nv12(16, 128, 128, false), [0, 0, 0, 255]);
+        assert_eq!(nv12(235, 128, 128, false), [255, 255, 255, 255]);
+        assert_eq!(nv12(255, 128, 128, true), [255, 255, 255, 255]);
+        // BT.709 red, in studio range.
+        let [r, g, b, _] = nv12(63, 102, 240, false);
+        assert!(r > 250 && g < 5 && b < 5, "{r} {g} {b}");
+
+        let bgra = [1, 2, 3, 0, 4, 5, 6, 0, 0, 0, 7, 8, 9, 0, 0, 0];
+        let frame = VideoFrame {
+            width: 2,
+            height: 2,
+            pixels: Pixels::Bgra {
+                data: &bgra,
+                stride: 8,
+            },
+            time: Duration::ZERO,
+        };
+        let mut out = Vec::new();
+        frame.write_rgba(&mut out);
+        assert_eq!(out[..8], [3, 2, 1, 255, 6, 5, 4, 255]);
+        assert_eq!(out[8..], [7, 0, 0, 255, 0, 0, 9, 255]);
+    }
 }

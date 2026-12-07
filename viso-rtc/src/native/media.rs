@@ -57,6 +57,28 @@ pub(super) enum Release {
     Player(u64),
 }
 
+/// Has the section `mid` the other side added, which this side sends
+/// on, taken by the first track of this side's waiting for one.
+pub(super) fn take_section(audio: &mut [Audio], mid: Mid) {
+    if audio.iter().any(|a| a.mid == Some(mid)) {
+        return;
+    }
+    if let Some(waiting) = audio
+        .iter_mut()
+        .find(|a| a.mid.is_none() && a.local.is_some())
+    {
+        waiting.mid = Some(mid);
+    }
+}
+
+/// The sections this side's own tracks go on, by the tracks' keys.
+pub(super) fn own(audio: &[Audio]) -> impl Iterator<Item = (Mid, u64)> + '_ {
+    audio
+        .iter()
+        .filter(|a| a.local.is_some())
+        .filter_map(|a| Some((a.mid?, a.key)))
+}
+
 /// Puts the call's tracks this side sends, not yet in a description, in
 /// the offer being made.
 pub(super) fn offer(audio: &mut [Audio], api: &mut SdpApi<'_>) {
@@ -80,7 +102,7 @@ pub(super) fn offer(audio: &mut [Audio], api: &mut SdpApi<'_>) {
         let mid = api.add_media(
             MediaKind::Audio,
             Direction::SendRecv,
-            Some(format!("viso-{}", audio.key)),
+            Some(super::own_ids("audio", audio.key).stream),
             Some(super::planned_track_id("audio", audio.key)),
             None,
         );
@@ -519,13 +541,7 @@ impl LocalAudio {
     }
 
     pub(crate) fn track_id(&self) -> String {
-        let key = self.key;
-        let negotiated = self.call.upgrade().and_then(|call| {
-            let inner = call.lock();
-            let mid = inner.audio.iter().find(|a| a.key == key)?.mid;
-            inner.ids(mid)
-        });
-        negotiated.map_or_else(|| super::planned_track_id("audio", key), |ids| ids.track)
+        super::planned_track_id("audio", self.key)
     }
 }
 

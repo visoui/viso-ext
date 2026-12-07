@@ -23,12 +23,13 @@ screen = ["dep:viso-screen-capture"]
 
 [dependencies]
 viso-media = { workspace = true, optional = true }
-viso-camera = { workspace = true, optional = true }
 viso-screen-capture = { workspace = true, optional = true }
 
 # WebRTC carried in the crate, its crypto the system's where there is one,
 # else pure Rust: no C toolchain on any target.
 [target.'cfg(not(all(target_arch = "wasm32", target_os = "unknown")))'.dependencies]
+# The cameras' pictures, tapped; the browser's camera is opened by the call.
+viso-camera = { workspace = true, optional = true }
 if-addrs.workspace = true
 log.workspace = true
 mio = { workspace = true, features = ["os-poll", "net"] }
@@ -36,6 +37,12 @@ turn-client-proto.workspace = true
 opus1.workspace = true
 viso-audio.workspace = true
 viso-video.workspace = true
+
+# The browser's `RTCPeerConnection`, through the crate's script.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+js-sys.workspace = true
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
 
 [target.'cfg(target_vendor = "apple")'.dependencies]
 str0m = { workspace = true, features = ["apple-crypto"] }
@@ -74,3 +81,8 @@ sha2.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "time"] }
 turn.workspace = true
 webrtc-util = { workspace = true, features = ["conn", "vnet"] }
+
+# The page the web tests open, built for `wasm32-unknown-unknown`.
+[[example]]
+name = "web_page"
+required-features = ["camera"]

@@ -4,6 +4,8 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use crate::State;
+
 /// How a call's path fares, for its UI: from the loss and the round trip
 /// the call sees, steadied over a few seconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
@@ -79,4 +81,101 @@ pub struct Stats {
     /// The codecs it sends and receives, as media types: `audio/opus`.
     pub codecs: Vec<String>,
     pub quality: Quality,
+}
+
+/// The loss and round trip a call stays good, and poor, below.
+const GOOD_LOSS: f32 = 0.05;
+const GOOD_RTT: Duration = Duration::from_millis(400);
+const POOR_LOSS: f32 = 0.15;
+const POOR_RTT: Duration = Duration::from_millis(800);
+
+/// The reports in a row a better or worse quality needs, to be told.
+const STEADY: u32 = 2;
+
+/// The quality `loss` and `rtt` make.
+fn quality_of(loss: f32, rtt: Option<Duration>) -> Quality {
+    let rtt = rtt.unwrap_or_default();
+    if loss >= POOR_LOSS || rtt >= POOR_RTT {
+        Quality::Bad
+    } else if loss >= GOOD_LOSS || rtt >= GOOD_RTT {
+        Quality::Poor
+    } else {
+        Quality::Good
+    }
+}
+
+/// Weighs a call's quality from the reports of its losses and round trip,
+/// a change told once some reports in a row point to it.
+#[derive(Debug, Default)]
+pub(crate) struct Judge {
+    /// The loss either way, smoothed.
+    loss: f32,
+    /// A quality the reports point to, and how many in a row.
+    coming: Option<(Quality, u32)>,
+}
+
+impl Judge {
+    /// The quality to tell, from the report `stats` of a call in `state`,
+    /// where it differs from the one `stats` holds and held for long
+    /// enough; a call not through yet has nothing to judge.
+    pub(crate) fn judge(&mut self, stats: &Stats, state: State) -> Option<Quality> {
+        let loss = stats
+            .sent_loss
+            .unwrap_or(0.0)
+            .max(stats.received_loss.unwrap_or(0.0));
+        self.loss += (loss - self.loss) * 0.5;
+        let quality = match state {
+            State::Connected => quality_of(self.loss, stats.rtt),
+            State::New | State::Connecting => return None,
+            _ => Quality::Bad,
+        };
+        if quality == stats.quality {
+            self.coming = None;
+            return None;
+        }
+        let seen = match self.coming {
+            Some((coming, seen)) if coming == quality => seen + 1,
+            _ => 1,
+        };
+        self.coming = Some((quality, seen));
+        (seen >= STEADY).then(|| {
+            self.coming = None;
+            quality
+        })
+    }
+
+    /// Forgets the quality coming: the call's was told outright.
+    pub(crate) fn reset(&mut self) {
+        self.coming = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quality_follows_loss_and_round_trip() {
+        let ms = |n| Some(Duration::from_millis(n));
+        assert_eq!(quality_of(0.01, ms(50)), Quality::Good);
+        assert_eq!(quality_of(0.08, ms(50)), Quality::Poor);
+        assert_eq!(quality_of(0.01, ms(500)), Quality::Poor);
+        assert_eq!(quality_of(0.2, ms(50)), Quality::Bad);
+        assert_eq!(quality_of(0.0, ms(900)), Quality::Bad);
+    }
+
+    #[test]
+    fn a_quality_is_told_once_it_holds() {
+        let mut judge = Judge::default();
+        let mut stats = Stats {
+            rtt: Some(Duration::from_millis(900)),
+            ..Stats::default()
+        };
+        assert_eq!(judge.judge(&stats, State::Connecting), None);
+        assert_eq!(judge.judge(&stats, State::Connected), None);
+        assert_eq!(judge.judge(&stats, State::Connected), Some(Quality::Bad));
+        stats.quality = Quality::Bad;
+        assert_eq!(judge.judge(&stats, State::Connected), None);
+        assert_eq!(judge.judge(&stats, State::Failed), None);
+    }
 }

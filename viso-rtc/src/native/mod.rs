@@ -94,6 +94,72 @@ fn planned_track_id(kind: &str, key: u64) -> String {
     format!("{kind}-{key}")
 }
 
+/// The sections of `sdp` carrying sound or pictures, by mid, in order.
+fn media_sections(sdp: &str) -> Vec<(String, MediaKind)> {
+    let mut sections = Vec::new();
+    let mut kind = None;
+    for line in sdp.lines() {
+        if let Some(media) = line.strip_prefix("m=") {
+            kind = match media.split(' ').next() {
+                Some("audio") => Some(MediaKind::Audio),
+                Some("video") => Some(MediaKind::Video),
+                _ => None,
+            };
+        } else if let (Some(mid), Some(of)) = (line.strip_prefix("a=mid:"), kind) {
+            sections.push((mid.trim().to_owned(), of));
+        }
+    }
+    sections
+}
+
+/// The ids this side gives its own track `key` of `kind`: a stream of its
+/// own, and the track's planned id.
+fn own_ids(kind: &str, key: u64) -> Ids {
+    Ids {
+        stream: format!("viso-{key}"),
+        track: planned_track_id(kind, key),
+    }
+}
+
+/// `sdp` with each section this side sends a track of its own on naming
+/// it by the track's own ids, in its `a=msid` and the `msid:` of its
+/// `a=ssrc` lines: a section the other side added keeps the other side's
+/// ids in the stack, which would hand them back as this side's.
+fn with_own_msids(sdp: &str, own: &[(Mid, Ids)]) -> String {
+    if own.is_empty() {
+        return sdp.to_owned();
+    }
+    let mut out = String::with_capacity(sdp.len() + 64);
+    let mut section: Vec<&str> = Vec::new();
+    let mut flush = |section: &mut Vec<&str>| {
+        let mid = section.iter().find_map(|l| l.strip_prefix("a=mid:"));
+        let ids = mid
+            .and_then(|mid| own.iter().find(|(m, _)| **m == *mid))
+            .map(|(_, ids)| ids);
+        for line in section.drain(..) {
+            match ids {
+                Some(ids) if line.starts_with("a=msid:") => {
+                    out.push_str(&format!("a=msid:{} {}", ids.stream, ids.track));
+                }
+                Some(ids) if line.starts_with("a=ssrc:") && line.contains(" msid:") => {
+                    let (head, _) = line.split_once(" msid:").unwrap_or((line, ""));
+                    out.push_str(&format!("{head} msid:{} {}", ids.stream, ids.track));
+                }
+                _ => out.push_str(line),
+            }
+            out.push_str("\r\n");
+        }
+    };
+    for line in sdp.lines() {
+        if line.starts_with("m=") {
+            flush(&mut section);
+        }
+        section.push(line);
+    }
+    flush(&mut section);
+    out
+}
+
 /// How long a closed call keeps trying to tell the other side, where the
 /// stack cannot close it yet.
 const CLOSING: Duration = Duration::from_secs(2);
@@ -529,6 +595,35 @@ impl Inner {
 
     /// The ids the section `mid` gives its track, its stream's and its
     /// own, where it is negotiated.
+    /// Has each section the other side's offer `offer` added, that this
+    /// side sends on, taken by a track of this side's waiting for one, in
+    /// order, as it would be once the stack tells of the section: the
+    /// answer then names the track by its own ids.
+    fn take_offered(&mut self, offer: &str) {
+        for (mid, kind) in media_sections(offer) {
+            let mid = Mid::from(mid.as_str());
+            let sending = self
+                .rtc
+                .media(mid)
+                .is_some_and(|m| m.direction().is_sending());
+            if !sending {
+                continue;
+            }
+            match kind {
+                MediaKind::Audio => media::take_section(&mut self.audio, mid),
+                MediaKind::Video => video::take_section(&mut self.video, mid),
+            }
+        }
+    }
+
+    /// The ids of this side's own tracks, on the sections they go on.
+    fn own_sections(&self) -> Vec<(Mid, Ids)> {
+        media::own(&self.audio)
+            .map(|(mid, key)| (mid, own_ids("audio", key)))
+            .chain(video::own(&self.video).map(|(mid, key)| (mid, own_ids("video", key))))
+            .collect()
+    }
+
     fn ids(&self, mid: Option<str0m::media::Mid>) -> Option<Ids> {
         let media = self.rtc.media(mid?)?;
         Some(Ids {
@@ -927,7 +1022,10 @@ impl Peer {
                         inner.offerer = true;
                     }
                     inner.described();
-                    Ok(offer.to_sdp_string())
+                    Ok(with_own_msids(
+                        &offer.to_sdp_string(),
+                        &inner.own_sections(),
+                    ))
                 }
                 None => {
                     for chan in inner.channels.values_mut() {
@@ -963,7 +1061,11 @@ impl Peer {
             inner.open_waiting();
             inner.begin();
             inner.described();
-            Ok(answer.to_sdp_string())
+            inner.take_offered(offer);
+            Ok(with_own_msids(
+                &answer.to_sdp_string(),
+                &inner.own_sections(),
+            ))
         })
     }
 
@@ -1244,6 +1346,28 @@ impl Channel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn this_sides_sections_name_its_own_tracks() {
+        let sdp = "v=0\r\n\
+            m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n\
+            a=mid:0\r\n\
+            a=msid:theirs mic\r\n\
+            a=ssrc:5 cname:x\r\n\
+            a=ssrc:5 msid:theirs mic\r\n\
+            m=video 9 UDP/TLS/RTP/SAVPF 96\r\n\
+            a=mid:1\r\n\
+            a=msid:theirs cam\r\n";
+        let own = [(Mid::from("0"), own_ids("audio", 3))];
+        let out = with_own_msids(sdp, &own);
+        assert!(
+            out.contains("a=mid:0\r\na=msid:viso-3 audio-3\r\n"),
+            "{out}"
+        );
+        assert!(out.contains("a=ssrc:5 cname:x\r\na=ssrc:5 msid:viso-3 audio-3\r\n"));
+        assert!(out.contains("a=mid:1\r\na=msid:theirs cam\r\n"));
+        assert_eq!(with_own_msids(sdp, &[]), sdp);
+    }
 
     #[test]
     fn each_sections_ids_are_its_msid_else_its_ssrcs() {

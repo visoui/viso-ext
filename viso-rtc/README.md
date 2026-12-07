@@ -77,7 +77,8 @@ codecs; `Event::Quality` tells when the path fares better or worse,
 
 A call carries pictures once a video track is added. With the
 `camera` feature the track sends what the camera a `CameraView` plays
-captures; with `screen`, a display or window shared through
+captures (in the browser, the camera `getUserMedia` opens for the
+call); with `screen`, a display or window shared through
 `viso-screen-capture`; else the app pushes pictures itself, NV12 or
 BGRA.
 
@@ -85,7 +86,7 @@ BGRA.
 use viso_rtc::{Event, VideoInput};
 
 let camera = peer.add_video(VideoInput::Pictures)?;
-let _tap = camera.send_camera();
+let _feed = camera.send_camera();
 // ... and among the events:
 Event::Video(theirs) => showing = Some(theirs.show_as("far")),
 ```
@@ -145,6 +146,18 @@ Windows and pure Rust elsewhere, so the crate builds with no C
 toolchain on any target. Dropping the last clone of a `Peer` closes the
 call, telling the other side.
 
+In the browser the call is the browser's own `RTCPeerConnection`,
+behind the same API: the descriptions come a moment later there, which
+is why `create_offer`, `accept_offer` and `accept_answer` are async on
+every target. The microphone opens through `getUserMedia`, its echo
+cancelled; pictures the app pushes are drawn into a canvas the call
+sends. The other side's sound plays through an `<audio>` element of
+each track's own, so `RemoteAudio::read` hands silence there; its
+pictures show in `Video` views through `show_as` as natively, and
+`RemoteVideo::frame` reads them back. Pictures go as H.264 there too
+where the other side takes it, so that a native side, or a server
+forwarding them to one, decodes them.
+
 [str0m]: https://github.com/algesten/str0m
 
 ## Installation
@@ -155,8 +168,9 @@ viso-rtc = { version = "0.1", features = ["camera"] }
 ```
 
 Features: `view` (on by default) shows remote tracks in `Video` views;
-`camera` sends the camera's pictures through `viso-camera`; `screen`
-shares a display or window through `viso-screen-capture`.
+`camera` sends the camera's pictures through `viso-camera`, or the
+browser's camera on the web; `screen` shares a display or window
+through `viso-screen-capture`.
 
 ## License
 

@@ -27,7 +27,9 @@
 //! Natively the call is the crate's own WebRTC stack, on a network thread
 //! of the crate's own: no async runtime is needed, the futures wake on
 //! whatever polls them. Its crypto is the system's on Apple platforms and
-//! Windows, and pure Rust elsewhere.
+//! Windows, and pure Rust elsewhere. In the browser it is the browser's
+//! `RTCPeerConnection`, its microphone and camera from `getUserMedia`, the
+//! other side's sound played by the page.
 
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 mod audio;
@@ -45,9 +47,9 @@ mod native;
 use native as backend;
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-mod unsupported;
+mod web;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-use unsupported as backend;
+use web as backend;
 
 pub use channel::{DataChannel, Delivery, Message};
 pub use config::{Config, IcePolicy, IceServer};
@@ -55,6 +57,8 @@ pub use error::{Error, Result};
 pub use media::{AudioSource, AudioStats, LocalAudio, RemoteAudio};
 pub use peer::{Event, Peer, State};
 pub use stats::{CandidateKind, Path, Quality, Stats};
+#[cfg(feature = "camera")]
+pub use video::CameraFeed;
 #[cfg(feature = "view")]
 pub use video::Showing;
 pub use video::{LocalVideo, Matrix, Pixels, RemoteVideo, VideoFrame, VideoInput, VideoStats};

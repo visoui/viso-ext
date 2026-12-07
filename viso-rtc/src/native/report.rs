@@ -11,7 +11,8 @@ use str0m::stats::{MediaEgressStats, MediaIngressStats, PeerStats};
 use str0m::{Candidate, CandidateKind as Kind};
 
 use super::{Inner, Told};
-use crate::{CandidateKind, Path, Quality, State, Stats};
+use crate::stats::Judge;
+use crate::{CandidateKind, Path, Quality, Stats};
 
 /// The least a track of sound is sent at.
 const LEAST_BITRATE: u32 = 16_000;
@@ -29,15 +30,6 @@ const CLEAR_LOSS: f32 = 0.02;
 /// filling, and below this one draining.
 const QUEUED: Duration = Duration::from_millis(100);
 const DRAINED: Duration = Duration::from_millis(40);
-
-/// The loss and round trip a call stays good, and poor, below.
-const GOOD_LOSS: f32 = 0.05;
-const GOOD_RTT: Duration = Duration::from_millis(400);
-const POOR_LOSS: f32 = 0.15;
-const POOR_RTT: Duration = Duration::from_millis(800);
-
-/// The reports in a row a better or worse quality needs, to be told.
-const STEADY: u32 = 2;
 
 /// The rate a call's sound is sent at: falling at once as the other
 /// side's reports show the path congested, by loss or a round trip
@@ -98,10 +90,7 @@ pub(super) struct Reports {
     stats: Stats,
     /// The bytes sent and received at the last report, and when.
     counted: Option<(Instant, u64, u64)>,
-    /// The loss either way, smoothed, for the quality.
-    loss: f32,
-    /// A quality the reports point to, and how many in a row.
-    coming: Option<(Quality, u32)>,
+    judge: Judge,
     pub(super) rate: Rate,
     /// The other side's candidates, as it described them.
     remotes: Vec<(SocketAddr, Kind)>,
@@ -112,8 +101,7 @@ impl Reports {
         Reports {
             stats: Stats::default(),
             counted: None,
-            loss: 0.0,
-            coming: None,
+            judge: Judge::default(),
             rate: Rate::new(most_bitrate),
             remotes: Vec::new(),
         }
@@ -134,18 +122,6 @@ fn kind_of(kind: Kind) -> CandidateKind {
         Kind::ServerReflexive => CandidateKind::ServerReflexive,
         Kind::PeerReflexive => CandidateKind::PeerReflexive,
         Kind::Relayed => CandidateKind::Relay,
-    }
-}
-
-/// The quality `loss` and `rtt` make.
-fn quality_of(loss: f32, rtt: Option<Duration>) -> Quality {
-    let rtt = rtt.unwrap_or_default();
-    if loss >= POOR_LOSS || rtt >= POOR_RTT {
-        Quality::Bad
-    } else if loss >= GOOD_LOSS || rtt >= GOOD_RTT {
-        Quality::Poor
-    } else {
-        Quality::Good
     }
 }
 
@@ -219,35 +195,14 @@ impl Inner {
     /// Weighs the call's quality from its losses and round trip, telling
     /// it once it changed for some reports in a row.
     fn judge(&mut self) {
-        let stats = &self.reports.stats;
-        let loss = stats
-            .sent_loss
-            .unwrap_or(0.0)
-            .max(stats.received_loss.unwrap_or(0.0));
-        self.reports.loss += (loss - self.reports.loss) * 0.5;
-        let quality = match self.state {
-            State::Connected => quality_of(self.reports.loss, stats.rtt),
-            // A call not through yet has nothing to judge.
-            State::New | State::Connecting => return,
-            _ => Quality::Bad,
-        };
-        if quality == self.reports.stats.quality {
-            self.reports.coming = None;
-            return;
-        }
-        let seen = match self.reports.coming {
-            Some((coming, seen)) if coming == quality => seen + 1,
-            _ => 1,
-        };
-        self.reports.coming = Some((quality, seen));
-        if seen >= STEADY {
+        if let Some(quality) = self.reports.judge.judge(&self.reports.stats, self.state) {
             self.set_quality(quality);
         }
     }
 
     /// Tells the call's quality is `quality` now.
     pub(super) fn set_quality(&mut self, quality: Quality) {
-        self.reports.coming = None;
+        self.reports.judge.reset();
         if self.reports.stats.quality != quality {
             self.reports.stats.quality = quality;
             self.tell(Told::Quality(quality));
@@ -335,15 +290,5 @@ mod tests {
             rate.report(Some(0.0), rtt, at(s));
         }
         assert_eq!(rate.bitrate, 32_000);
-    }
-
-    #[test]
-    fn quality_follows_loss_and_round_trip() {
-        let ms = |n| Some(Duration::from_millis(n));
-        assert_eq!(quality_of(0.01, ms(50)), Quality::Good);
-        assert_eq!(quality_of(0.08, ms(50)), Quality::Poor);
-        assert_eq!(quality_of(0.01, ms(500)), Quality::Poor);
-        assert_eq!(quality_of(0.2, ms(50)), Quality::Bad);
-        assert_eq!(quality_of(0.0, ms(900)), Quality::Bad);
     }
 }
