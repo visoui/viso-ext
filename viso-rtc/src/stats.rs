@@ -35,7 +35,9 @@ pub enum CandidateKind {
     Relay,
 }
 
-/// The path a call carries over: the pair of addresses ICE chose.
+/// The path a call carries over: the pair of addresses ICE chose. An
+/// address a browser withholds (the other side's, learned from its
+/// packets) is the unspecified one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Path {

@@ -576,9 +576,15 @@ fn path(value: &JsValue) -> Option<Path> {
     if !value.is_object() {
         return None;
     }
+    // The browser withholds the address of a peer-reflexive or mDNS
+    // candidate: that end reads as unspecified, its kind still known.
     let end = |address: &str, port: &str| {
-        let ip: IpAddr = field(value, address).as_string()?.parse().ok()?;
-        Some(SocketAddr::new(ip, number(value, port)? as u16))
+        let ip = field(value, address)
+            .as_string()
+            .and_then(|ip| ip.parse().ok())
+            .unwrap_or(IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED));
+        let port = number(value, port).map_or(0, |port| port as u16);
+        Some(SocketAddr::new(ip, port))
     };
     let kind = |key: &str| match field(value, key).as_string().as_deref() {
         Some("srflx") => CandidateKind::ServerReflexive,
