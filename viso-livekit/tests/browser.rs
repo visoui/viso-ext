@@ -11,11 +11,11 @@ mod common;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::path::Path;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
+use common::chrome::Chrome;
 use common::{Server, within};
 use viso_livekit::{DataOptions, PublishOptions, RemoteTrack, Room, RoomEvent, RoomOptions};
 use viso_rtc::{AudioSource, Matrix, Pixels, VideoFrame, VideoInput};
@@ -146,67 +146,6 @@ fn answer(stream: TcpStream, script: &[u8], told: &mpsc::Sender<(String, String)
         content.len()
     );
     let _ = stream.write_all(content);
-}
-
-/// Chrome, headless, on a profile of its own that goes with it.
-struct Chrome {
-    child: Child,
-    profile: PathBuf,
-}
-
-impl Chrome {
-    fn find() -> Option<PathBuf> {
-        if let Some(path) = std::env::var_os("CHROME") {
-            return Some(path.into());
-        }
-        [
-            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-            "/usr/bin/google-chrome",
-            "/usr/bin/chromium",
-            "/usr/bin/chromium-browser",
-            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-        ]
-        .into_iter()
-        .map(PathBuf::from)
-        .find(|path| path.exists())
-    }
-
-    fn open(binary: &Path, url: &str) -> Chrome {
-        static RUN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let run = RUN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let profile =
-            std::env::temp_dir().join(format!("viso-livekit-chrome-{}-{run}", std::process::id()));
-        let child = Command::new(binary)
-            .args([
-                "--headless=new",
-                "--no-first-run",
-                "--no-default-browser-check",
-                "--disable-gpu",
-                "--disable-extensions",
-                "--disable-features=WebRtcHideLocalIpsWithMdns",
-                "--autoplay-policy=no-user-gesture-required",
-                "--mute-audio",
-                // A camera and a microphone of its own, there without
-                // asking.
-                "--use-fake-device-for-media-stream",
-                "--use-fake-ui-for-media-stream",
-            ])
-            .arg(format!("--user-data-dir={}", profile.display()))
-            .arg(url)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("Chrome starts");
-        Chrome { child, profile }
-    }
-}
-
-impl Drop for Chrome {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        let _ = std::fs::remove_dir_all(&self.profile);
-    }
 }
 
 /// What the page tells next of the kind `kind`, within `seconds`; fails on

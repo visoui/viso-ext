@@ -26,10 +26,6 @@
 //! signaling over a WebSocket, and two peer connections to the server, one
 //! this side publishes on, one it subscribes on.
 
-// On the web the room's driver does not run yet: `viso-rtc` has no
-// connections there.
-#![cfg_attr(all(target_arch = "wasm32", target_os = "unknown"), allow(dead_code))]
-
 mod engine;
 mod error;
 mod participant;

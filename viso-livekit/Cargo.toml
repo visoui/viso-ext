@@ -34,9 +34,25 @@ viso-net = { workspace = true, default-features = false }
 viso-rtc = { workspace = true, default-features = false }
 hmac = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
+# `std`'s clock, or the page's where `std` has none.
+web-time.workspace = true
+
+# The room's driver run on the page.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+wasm-bindgen-futures.workspace = true
 
 # The tests make their own tokens.
 [dev-dependencies]
 viso-livekit = { path = ".", features = ["token"] }
 viso-net = { workspace = true, default-features = false }
 viso-rtc = { workspace = true, default-features = false }
+
+# The page the web tests open, built for `wasm32-unknown-unknown`.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dev-dependencies]
+js-sys.workspace = true
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+
+[[example]]
+name = "web_room"
+required-features = ["camera"]

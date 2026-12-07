@@ -3,11 +3,12 @@
 //! keeps the secret; this is for that server when it is in Rust, and for
 //! tests.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use hmac::{Hmac, KeyInit, Mac};
 use serde_json::{Map, Value, json};
 use sha2::Sha256;
+use web_time::{SystemTime, UNIX_EPOCH};
 
 /// What a token lets its participant do.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

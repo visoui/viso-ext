@@ -3,6 +3,8 @@
 
 #![allow(dead_code)]
 
+pub mod chrome;
+
 use std::net::{Shutdown, TcpListener, TcpStream, UdpSocket};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};

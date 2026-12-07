@@ -67,9 +67,12 @@ again.
 The client is the crate's own, on `viso-rtc`'s WebRTC stack: LiveKit's
 signaling over a `viso-net` WebSocket, and two peer connections to the
 server, one this side publishes on and one it subscribes on, driven on
-a thread of the room's own. The futures need no async runtime. Browsers
-on LiveKit's web client share the room; their pictures come here as
-H.264, the codec this side decodes, where they publish it
+a thread of the room's own. The futures need no async runtime. In the
+browser the same client runs on the page: its peer connections are the
+browser's, through `viso-rtc`'s web backend, its signal the page's
+WebSocket, and it is driven on the page's event loop. Browsers on
+LiveKit's web client share the room; their pictures come here as H.264,
+the codec this side decodes, where they publish it
 (`videoCodec: "h264"`).
 
 [LiveKit]: https://livekit.io

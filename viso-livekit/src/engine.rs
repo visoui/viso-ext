@@ -1,13 +1,13 @@
 //! The room's driver: the signal connection and the two peers, the
 //! publisher this side offers and the subscriber the server offers, run
-//! on a thread of the room's own; the app's handles talk to it through a
-//! queue of commands, and read what it keeps.
+//! on a thread of the room's own, or on the page in the browser; the app's
+//! handles talk to it through a queue of commands, and read what it keeps.
 
 use std::future::{Future, poll_fn};
 use std::pin::{Pin, pin};
 use std::sync::{Arc, Mutex};
 use std::task::Poll;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use livekit_protocol as proto;
 use prost::Message as _;
@@ -19,6 +19,7 @@ use viso_rtc::{
     AudioSource, Config, DataChannel, Delivery, Event, IceServer, LocalAudio, LocalVideo, Peer,
     State, VideoInput,
 };
+use web_time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::participant::{ConnectionQuality, Participant, Speaker, TrackPublication, TrackSource};
 use crate::queue::{Answerer, Queue, answer};
@@ -367,7 +368,7 @@ pub(crate) async fn start(url: &str, token: &str, options: RoomOptions) -> Resul
     }
 }
 
-/// Runs the driver on a thread of its own.
+/// Runs the driver on a thread of its own; on the web, on the page.
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 fn spawn(engine: Engine) -> Result<()> {
     std::thread::Builder::new()
@@ -378,8 +379,9 @@ fn spawn(engine: Engine) -> Result<()> {
 }
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-fn spawn(_engine: Engine) -> Result<()> {
-    Err(Error::Rtc(viso_rtc::Error::Unsupported))
+fn spawn(engine: Engine) -> Result<()> {
+    wasm_bindgen_futures::spawn_local(engine.run());
+    Ok(())
 }
 
 /// `future`'s output, or [`Error::Timeout`] past `limit`.
