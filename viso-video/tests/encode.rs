@@ -10,8 +10,8 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use viso_video::{
-    Codec, EncoderConfig, Nv12, Picture, StreamEncoder, Transfer, VideoEncoder, VideoError,
-    YuvMatrix,
+    Codec, EncoderConfig, H264Profile, Nv12, Packet, Picture, StreamEncoder, Transfer,
+    VideoEncoder, VideoError, YuvMatrix,
 };
 
 /// Bits of the index stamped into each picture.
@@ -363,6 +363,211 @@ fn a_bad_config_or_picture_is_refused() {
     assert!(
         StreamEncoder::new(EncoderConfig::new(640, 360, 30.0).transfer(Transfer::Hlg)).is_err()
     );
+}
+
+/// Picture `n` of a drifting gradient under grain, as a camera sees a
+/// scene: detail enough that a coder spends what it is given.
+fn grainy(n: u32, w: usize, h: usize) -> (Vec<u8>, Vec<u8>) {
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64 ^ u64::from(n).wrapping_mul(0x2545_f491_4f6c_dd1d);
+    let mut grain = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % GRAIN) as i32 - GRAIN as i32 / 2
+    };
+    let mut y = vec![0u8; w * h];
+    for r in 0..h {
+        for c in 0..w {
+            let base = 40 + ((c + r / 2 + n as usize * 3) % 160) as i32;
+            y[r * w + c] = (base + grain()).clamp(16, 235) as u8;
+        }
+    }
+    let uv = (0..w * h / 2)
+        .map(|i| (128 + (i % 64) as i32 - 32 + grain() / 2).clamp(16, 240) as u8)
+        .collect();
+    (y, uv)
+}
+
+const GRAIN: u64 = 24;
+
+/// Sixty pictures at each rate in turn, the first the encoder is made at,
+/// pushed at a realtime sender's pace; `None` without an encoder.
+fn coded_at_rates(codec: Codec, rates: &[u32]) -> Option<Vec<Packet>> {
+    let (w, h) = (640usize, 480usize);
+    let pictures: Vec<(Vec<u8>, Vec<u8>)> = (0..16).map(|n| grainy(n, w, h)).collect();
+    let config = EncoderConfig::new(w as u32, h as u32, 30.0)
+        .codec(codec)
+        .bitrate(rates[0])
+        .keyframe_interval(1000)
+        .realtime(true);
+    let mut stream = open(StreamEncoder::new(config))?;
+    let mut packets = Vec::new();
+    for (k, &bps) in rates.iter().enumerate() {
+        stream.set_bitrate(bps).unwrap();
+        assert_eq!(stream.config().bitrate, bps);
+        for j in 0..60 {
+            let i = k as u32 * 60 + j;
+            let (y, uv) = &pictures[i as usize % pictures.len()];
+            let picture = Picture::Nv12(nv12(y, uv, w, h, false, Transfer::Sdr));
+            stream.push(picture, pts(i, 30.0)).unwrap();
+            if let Some(p) = stream.wait_packet(Duration::from_millis(50)).unwrap() {
+                packets.push(p);
+            }
+        }
+    }
+    stream.flush().unwrap();
+    while let Some(p) = stream.next_packet().unwrap() {
+        packets.push(p);
+    }
+    Some(packets)
+}
+
+/// The mean bytes a picture over the last thirty of the `k`th sixty (the
+/// first thirty are the coder settling); a picture the coder dropped counts
+/// as none.
+fn bytes_a_picture(packets: &[Packet], k: u32) -> f64 {
+    let (from, to) = (pts(k * 60 + 30, 30.0), pts(k * 60 + 60, 30.0));
+    let bytes: usize = packets
+        .iter()
+        .filter(|p| p.pts >= from && p.pts < to)
+        .map(|p| p.data.len())
+        .sum();
+    bytes as f64 / 30.0
+}
+
+#[test]
+fn the_bitrate_set_mid_stream_is_the_one_the_packets_follow() {
+    for codec in [Codec::H264, Codec::Hevc] {
+        let Some(packets) = coded_at_rates(codec, &[2_000_000, 300_000, 2_000_000]) else {
+            return;
+        };
+        // Nothing restarts: no keyframe but the stream's first.
+        let keys: Vec<_> = packets
+            .iter()
+            .filter(|p| p.keyframe)
+            .map(|p| p.pts)
+            .collect();
+        assert_eq!(keys, [Duration::ZERO], "{codec:?}");
+        let (high, low, again) = (
+            bytes_a_picture(&packets, 0),
+            bytes_a_picture(&packets, 1),
+            bytes_a_picture(&packets, 2),
+        );
+        // What the encoder codes when made at the low rate: a software
+        // encoder's quantizer floor can keep that above the budget.
+        let made_low = coded_at_rates(codec, &[300_000]).unwrap();
+        let made_low = bytes_a_picture(&made_low, 0);
+        let budget = |bps: f64| bps / 8.0 / 30.0;
+        eprintln!(
+            "{codec:?}: {} packets of 180; {high:.0} bytes a picture at 2 Mbit/s, {low:.0} at \
+             300 kbit/s, {again:.0} at 2 Mbit/s again, {made_low:.0} made at 300 kbit/s \
+             (budgets {:.0} and {:.0})",
+            packets.len(),
+            budget(2e6),
+            budget(3e5)
+        );
+        assert!(
+            low < 1.5 * made_low.max(budget(3e5)),
+            "{codec:?}: {low:.0} bytes at 300 kbit/s, {made_low:.0} made at it"
+        );
+        // VideoToolbox keeps to the low budget itself.
+        if cfg!(target_vendor = "apple") {
+            assert!(
+                low < 1.5 * budget(3e5),
+                "{codec:?}: {low:.0} bytes at 300 kbit/s"
+            );
+        }
+        assert!(
+            high > 2.0 * low && again > 2.0 * low,
+            "{codec:?}: {high:.0}, {low:.0}, {again:.0}"
+        );
+        assert!(
+            high < 1.5 * budget(2e6) && again < 1.5 * budget(2e6),
+            "{codec:?}: {high:.0}, {again:.0}"
+        );
+    }
+}
+
+#[test]
+fn a_rate_of_nothing_is_refused_and_one_set_is_kept() {
+    let Some(mut stream) = open(StreamEncoder::new(EncoderConfig::new(320, 192, 30.0))) else {
+        return;
+    };
+    assert!(stream.set_bitrate(0).is_err());
+    for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert!(stream.set_frame_rate(bad).is_err(), "{bad}");
+    }
+    assert_eq!(stream.config().frame_rate, 30.0);
+    stream.set_frame_rate(12.5).unwrap();
+    stream.set_bitrate(250_000).unwrap();
+    assert_eq!(
+        (stream.config().frame_rate, stream.config().bitrate),
+        (12.5, 250_000)
+    );
+    // Set before the first picture, then coded at.
+    let (y, uv) = planes(0, 320, 192, false);
+    stream
+        .push(
+            Picture::Nv12(nv12(&y, &uv, 320, 192, false, Transfer::Sdr)),
+            Duration::ZERO,
+        )
+        .unwrap();
+    stream.set_frame_rate(30.0).unwrap();
+    stream.flush().unwrap();
+    assert!(stream.next_packet().unwrap().is_some());
+}
+
+#[test]
+fn the_h264_profile_asked_for_is_the_one_coded() {
+    let (w, h) = (320usize, 192usize);
+    for realtime in [false, true] {
+        for (profile, idc, constrained) in [
+            (H264Profile::ConstrainedBaseline, 66, true),
+            (H264Profile::Main, 77, false),
+            (H264Profile::High, 100, false),
+        ] {
+            let config = EncoderConfig::new(w as u32, h as u32, 30.0)
+                .profile(profile)
+                .realtime(realtime);
+            let Some(mut stream) = open(StreamEncoder::new(config)) else {
+                return;
+            };
+            for i in 0..3 {
+                let (y, uv) = planes(i, w, h, false);
+                stream
+                    .push(
+                        Picture::Nv12(nv12(&y, &uv, w, h, false, Transfer::Sdr)),
+                        pts(i, 30.0),
+                    )
+                    .unwrap();
+            }
+            stream.flush().unwrap();
+            let sets = stream
+                .parameter_sets()
+                .expect("the stream's parameter sets");
+            // profile_idc, then the constraint flags: set 1 says a
+            // Baseline stream keeps to the constrained tools. VideoToolbox
+            // codes each profile; an encoder elsewhere may code a lower one
+            // than asked (Android's software encoder codes up to Main), and
+            // one without Constrained Baseline codes Baseline.
+            let (got, flags) = (sets.sps[1], sets.sps[2]);
+            if cfg!(target_vendor = "apple") {
+                assert_eq!(got, idc, "{profile:?} realtime={realtime}");
+            } else {
+                assert!(
+                    [66, 77, 100].contains(&got) && got <= idc,
+                    "{profile:?} realtime={realtime}: {got}"
+                );
+            }
+            if constrained && cfg!(target_vendor = "apple") {
+                assert_ne!(
+                    flags & 0x40,
+                    0,
+                    "{profile:?} realtime={realtime}: {flags:#x}"
+                );
+            }
+        }
+    }
 }
 
 /// Pictures a second coded at 1080p, file and stream: run with

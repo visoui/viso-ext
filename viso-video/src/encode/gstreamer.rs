@@ -2,7 +2,8 @@
 //! pictures are pushed into through the first encoder installed that opens
 //! — VA-API, NVENC or V4L2 in hardware, else x264, x265 or OpenH264 — to an
 //! `appsink` the packets are pulled from, as an Annex B byte stream whose
-//! keyframes the parser leads with the parameter sets.
+//! keyframes the parser leads with the parameter sets. The encoder's
+//! bitrate is set on the running element, in the unit it counts in.
 //!
 //! The libraries are opened on first use, so a program runs where GStreamer
 //! is not installed and only its encoders fail, as `Unsupported`.
@@ -16,7 +17,7 @@ use std::time::{Duration, Instant};
 use viso_media::Transfer;
 
 use super::nal::{self, ParameterSets};
-use super::{EncoderConfig, Packet, Picture};
+use super::{EncoderConfig, H264Profile, Packet, Picture};
 use crate::{Codec, VideoError};
 
 type GstElement = c_void;
@@ -113,6 +114,9 @@ struct Gst {
     app_sink_try_pull_sample: unsafe extern "C" fn(*mut GstElement, u64) -> *mut GstSample,
     app_sink_is_eos: unsafe extern "C" fn(*mut GstElement) -> c_int,
     force_key_unit: unsafe extern "C" fn(u64, c_int, c_uint) -> *mut GstEvent,
+    structure_from_string: unsafe extern "C" fn(*const c_char, *mut *mut c_char) -> *mut c_void,
+    structure_free: unsafe extern "C" fn(*mut c_void),
+    object_set: unsafe extern "C" fn(*mut c_void, *const c_char, ...),
     error_free: unsafe extern "C" fn(*mut GError),
     free: unsafe extern "C" fn(*mut c_void),
 }
@@ -162,9 +166,11 @@ impl Gst {
         let gst = Library::open(c"libgstreamer-1.0.so.0")?;
         let app = Library::open(c"libgstapp-1.0.so.0")?;
         let video = Library::open(c"libgstvideo-1.0.so.0")?;
+        let gobject = Library::open(c"libgobject-2.0.so.0")?;
         let glib = Library::open(c"libglib-2.0.so.0")?;
-        // SAFETY: each symbol is given its C signature from the GStreamer
-        // and GLib headers; `gst_init_check` takes no arguments here.
+        // SAFETY: each symbol is given its C signature from the GStreamer,
+        // GObject and GLib headers; `gst_init_check` takes no arguments
+        // here.
         unsafe {
             let init: unsafe extern "C" fn(*mut c_int, *mut c_void, *mut *mut GError) -> c_int =
                 gst.get(c"gst_init_check")?;
@@ -194,6 +200,9 @@ impl Gst {
                 app_sink_try_pull_sample: app.get(c"gst_app_sink_try_pull_sample")?,
                 app_sink_is_eos: app.get(c"gst_app_sink_is_eos")?,
                 force_key_unit: video.get(c"gst_video_event_new_upstream_force_key_unit")?,
+                structure_from_string: gst.get(c"gst_structure_from_string")?,
+                structure_free: gst.get(c"gst_structure_free")?,
+                object_set: gobject.get(c"g_object_set")?,
                 error_free: glib.get(c"g_error_free")?,
                 free: glib.get(c"g_free")?,
             })
@@ -236,13 +245,22 @@ impl Gst {
     }
 }
 
+/// `factory`'s `bitrate` property for `bps` bits a second: kbit/s for
+/// most, bit/s for OpenH264's; x265's tops out at 100 Mbit/s.
+fn bitrate_property(factory: &str, bps: u32) -> u32 {
+    match factory {
+        "openh264enc" => bps,
+        "x265enc" => (bps / 1000).clamp(1, 102_400),
+        _ => (bps / 1000).max(1),
+    }
+}
+
 /// The encoders tried, best first: each factory, and its element as a
 /// launch line for `config`.
 fn candidates(config: &EncoderConfig) -> Vec<(&'static str, String)> {
     let kbps = (config.bitrate / 1000).max(1);
     let bps = config.bitrate;
-    // x265's bitrate property tops out at 100 Mbit/s.
-    let x265_kbps = kbps.min(102_400);
+    let x265_kbps = bitrate_property("x265enc", bps);
     let gop = config.keyframe_interval;
     let rt = config.realtime;
     let preset = if rt { "ultrafast" } else { "medium" };
@@ -359,6 +377,9 @@ impl Layout {
 struct Pipeline {
     pipeline: *mut GstElement,
     src: *mut GstElement,
+    /// The encoder, and the factory it was made by.
+    enc: *mut GstElement,
+    factory: &'static str,
     sink: *mut GstElement,
     bus: *mut GstBus,
     layout: Layout,
@@ -419,6 +440,22 @@ impl Encoder {
                 "video/x-h264,stream-format=byte-stream,alignment=au",
             ),
         };
+        // The H.264 profile, asked of the encoder by the caps it feeds: the
+        // one named, else one inside it, best first (an encoder naming
+        // only Baseline codes it constrained; a 4:2:0 8-bit one, whatever
+        // the pictures came as).
+        let profile = match (c.codec, c.profile) {
+            (Codec::Hevc, _) => "",
+            (_, H264Profile::ConstrainedBaseline) => {
+                " ! video/x-h264,profile={ constrained-baseline, baseline }"
+            }
+            (_, H264Profile::Main) => {
+                " ! video/x-h264,profile={ main, constrained-baseline, baseline }"
+            }
+            (_, H264Profile::High) => {
+                " ! video/x-h264,profile={ high, main, constrained-baseline, baseline }"
+            }
+        };
         let frame = layout.size(c.width as usize, c.height as usize);
         let mut list = candidates(c);
         if let Some(i) = self.chosen {
@@ -440,14 +477,14 @@ impl Encoder {
             let line = format!(
                 "appsrc name=src format=time block=true max-bytes={} \
                  caps=video/x-raw,format={},width={},height={},framerate={num}/{den},colorimetry={colorimetry} \
-                 ! videoconvert{raw} ! {element} ! {parse} config-interval=-1 ! {caps} \
+                 ! videoconvert{raw} ! {element} name=enc{profile} ! {parse} config-interval=-1 ! {caps} \
                  ! appsink name=sink sync=false",
                 frame * 4,
                 layout.caps(),
                 c.width,
                 c.height,
             );
-            match self.launch(&line, layout) {
+            match self.launch(&line, layout, factory) {
                 Ok(p) => {
                     self.chosen = candidates(c).iter().position(|(f, _)| *f == factory);
                     self.pipe = Some(p);
@@ -459,7 +496,12 @@ impl Encoder {
         Err(VideoError::Encode(last))
     }
 
-    fn launch(&self, line: &str, layout: Layout) -> Result<Pipeline, String> {
+    fn launch(
+        &self,
+        line: &str,
+        layout: Layout,
+        factory: &'static str,
+    ) -> Result<Pipeline, String> {
         let g = self.gst;
         let line = CString::new(line).map_err(|e| e.to_string())?;
         // SAFETY: GStreamer calls on objects this function made or was
@@ -476,16 +518,19 @@ impl Encoder {
                 return Err(e);
             }
             let src = (g.bin_get_by_name)(pipeline, c"src".as_ptr());
+            let enc = (g.bin_get_by_name)(pipeline, c"enc".as_ptr());
             let sink = (g.bin_get_by_name)(pipeline, c"sink".as_ptr());
             let bus = (g.element_get_bus)(pipeline);
             let pipe = Pipeline {
                 pipeline,
                 src,
+                enc,
+                factory,
                 sink,
                 bus,
                 layout,
             };
-            if src.is_null() || sink.is_null() || bus.is_null() {
+            if src.is_null() || enc.is_null() || sink.is_null() || bus.is_null() {
                 self.close(pipe);
                 return Err("the pipeline lost its ends".into());
             }
@@ -533,13 +578,59 @@ impl Encoder {
             (g.element_set_state)(pipe.pipeline, STATE_NULL);
             let mut state = 0;
             (g.element_get_state)(pipe.pipeline, &mut state, ptr::null_mut(), CLOCK_TIME_NONE);
-            for o in [pipe.src, pipe.sink, pipe.bus] {
+            for o in [pipe.src, pipe.enc, pipe.sink, pipe.bus] {
                 if !o.is_null() {
                     (g.object_unref)(o);
                 }
             }
             (g.object_unref)(pipe.pipeline);
         }
+    }
+
+    /// Sets the running encoder's bitrate; a stream begun later opens at
+    /// it.
+    pub fn set_bitrate(&mut self, bits_per_second: u32) -> Result<(), VideoError> {
+        self.config.bitrate = bits_per_second;
+        let Some(pipe) = &self.pipe else {
+            return Ok(());
+        };
+        let g = self.gst;
+        if pipe.factory.starts_with("v4l2") {
+            // V4L2 encoders take their controls as a structure, applied to
+            // the open device when set.
+            let controls =
+                CString::new(format!("controls,video_bitrate={bits_per_second}")).expect("no NUL");
+            // SAFETY: a structure parsed from a NUL-terminated string, set
+            // on the encoder (which copies it) and freed.
+            unsafe {
+                let s = (g.structure_from_string)(controls.as_ptr(), ptr::null_mut());
+                if s.is_null() {
+                    return Err(VideoError::Encode("the controls do not parse".into()));
+                }
+                (g.object_set)(
+                    pipe.enc,
+                    c"extra-controls".as_ptr(),
+                    s,
+                    ptr::null::<c_char>(),
+                );
+                (g.structure_free)(s);
+            }
+        } else {
+            let value: c_uint = bitrate_property(pipe.factory, bits_per_second);
+            // SAFETY: the encoder's `bitrate`, a `guint` property on every
+            // element tried but V4L2's, set from a matching vararg.
+            unsafe {
+                (g.object_set)(pipe.enc, c"bitrate".as_ptr(), value, ptr::null::<c_char>());
+            }
+        }
+        Ok(())
+    }
+
+    /// Keeps the rate for the pictures' durations and a stream begun
+    /// later: the running pipeline's caps hold the rate it opened at.
+    pub fn set_frame_rate(&mut self, frame_rate: f64) -> Result<(), VideoError> {
+        self.config.frame_rate = frame_rate;
+        Ok(())
     }
 
     pub fn push(

@@ -45,7 +45,9 @@ type MediaStatus = c_int;
 const AMEDIA_OK: MediaStatus = 0;
 const SEEK_PREVIOUS_SYNC: c_int = 0;
 const BUFFER_FLAG_END_OF_STREAM: u32 = 4;
+const INFO_TRY_AGAIN_LATER: isize = -1;
 const INFO_OUTPUT_FORMAT_CHANGED: isize = -2;
+const INFO_OUTPUT_BUFFERS_CHANGED: isize = -3;
 
 /// `MediaCodecInfo.CodecCapabilities` color formats.
 const COLOR_YUV420_PLANAR: i32 = 19;
@@ -451,8 +453,13 @@ impl Decoder {
             self.read_layout();
             return Ok(None);
         }
-        if index < 0 {
+        if index == INFO_TRY_AGAIN_LATER || index == INFO_OUTPUT_BUFFERS_CHANGED {
             return Ok(None);
+        }
+        if index < 0 {
+            return Err(VideoError::Decode(format!(
+                "the decoder failed: media status {index}"
+            )));
         }
         {
             let index = index as usize;
@@ -535,8 +542,13 @@ impl Decoder {
             // packet, which fits its capacity, and queued back.
             unsafe {
                 let index = AMediaCodec_dequeueInputBuffer(self.codec, 0);
-                if index < 0 {
+                if index == INFO_TRY_AGAIN_LATER {
                     return Ok(());
+                }
+                if index < 0 {
+                    return Err(VideoError::Decode(format!(
+                        "the decoder failed: media status {index}"
+                    )));
                 }
                 let index = index as usize;
                 let mut capacity = 0;

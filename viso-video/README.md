@@ -33,6 +33,14 @@ Pictures are never reordered, so each packet leaves as its picture is
 coded. A `StreamDecoder` is the receiving end: the packets decoded as
 they come, each picture handed out as soon as it is.
 
+A live stream's bitrate and frame rate change as it runs
+(`StreamEncoder::set_bitrate`, `StreamEncoder::set_frame_rate`), as
+a call's congestion control asks. A receiver putting the stream back
+together off the network makes a packet of each Annex B access unit
+(`Packet::from_annex_b`), and learns the stream from the parameter
+sets its keyframes bring (`ParameterSets::from_annex_b`,
+`StreamFormat::from_parameter_sets`).
+
 ```rust
 let config = EncoderConfig::new(1920, 1080, 60.0).realtime(true);
 let mut stream = viso_video::StreamEncoder::new(config)?;

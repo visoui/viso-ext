@@ -814,6 +814,10 @@ impl Stream {
     }
 
     pub(crate) fn push(&mut self, packet: &crate::Packet) -> Result<(), VideoError> {
+        // A pipeline that failed takes packets and does nothing with them.
+        if let Some(why) = self.decoder.bus_error() {
+            return Err(VideoError::Decode(why));
+        }
         let sets = self.sets.take();
         let bytes = crate::encode::nal::annex_b(&packet.data, sets.as_ref());
         self.send(&bytes, packet.pts)

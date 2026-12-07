@@ -2,7 +2,10 @@
 //! platform ranks first for the codec (its hardware one where it has one),
 //! fed semi-planar 4:2:0 — NV12, or P010 for a 10-bit stream — and drained
 //! of an Annex B stream whose configuration buffer holds the parameter
-//! sets. BGRA pictures are converted to NV12 on this side first.
+//! sets. BGRA pictures are converted to NV12 on this side first. The
+//! bitrate changes on the running codec (`video-bitrate`); its frame rate
+//! is fixed when it starts, its rate control following the pictures'
+//! times.
 
 use std::collections::VecDeque;
 use std::ffi::{CStr, c_char, c_int, c_void};
@@ -12,7 +15,7 @@ use std::time::{Duration, Instant};
 use viso_media::Transfer;
 
 use super::nal::{self, ParameterSets};
-use super::{EncoderConfig, Packet, Picture};
+use super::{EncoderConfig, H264Profile, Packet, Picture};
 use crate::{Codec, VideoError};
 
 #[repr(C)]
@@ -57,8 +60,11 @@ const STANDARD_BT709: i32 = 1;
 const STANDARD_BT2020: i32 = 6;
 const RANGE_LIMITED: i32 = 2;
 
-/// `MediaCodecInfo.CodecProfileLevel`: H.264 High, HEVC Main, Main 10 and
-/// Main 10 HDR10.
+/// `MediaCodecInfo.CodecProfileLevel`: H.264 Constrained Baseline,
+/// Baseline, Main and High, HEVC Main, Main 10 and Main 10 HDR10.
+const AVC_CONSTRAINED_BASELINE: i32 = 0x10000;
+const AVC_BASELINE: i32 = 0x01;
+const AVC_MAIN: i32 = 0x02;
 const AVC_HIGH: i32 = 0x08;
 const HEVC_MAIN: i32 = 0x1;
 const HEVC_MAIN_10: i32 = 0x2;
@@ -124,6 +130,59 @@ unsafe extern "C" {
         codec: *mut AMediaCodec,
         params: *const AMediaFormat,
     ) -> MediaStatus;
+}
+
+/// The lowest level (as `MediaCodecInfo.CodecProfileLevel` numbers it),
+/// 3.1 at least so a bitrate raised later still fits, whose limits hold
+/// `c`'s picture size, pictures a second and bitrate; the highest where
+/// none does.
+fn level(c: &EncoderConfig) -> i32 {
+    let (w, h, fps) = (f64::from(c.width), f64::from(c.height), c.frame_rate);
+    let kbps = f64::from(c.bitrate) / 1000.0;
+    if c.codec == Codec::Hevc {
+        // Main tier, 3.1 up: luma samples a picture and a second, kbit/s.
+        const LEVELS: [(i32, f64, f64, f64); 9] = [
+            (0x100, 983_040.0, 33_177_600.0, 10_000.0),
+            (0x400, 2_228_224.0, 66_846_720.0, 12_000.0),
+            (0x1000, 2_228_224.0, 133_693_440.0, 20_000.0),
+            (0x4000, 8_912_896.0, 267_386_880.0, 25_000.0),
+            (0x10000, 8_912_896.0, 534_773_760.0, 40_000.0),
+            (0x40000, 8_912_896.0, 1_069_547_520.0, 60_000.0),
+            (0x100000, 35_651_584.0, 1_069_547_520.0, 60_000.0),
+            (0x400000, 35_651_584.0, 2_139_095_040.0, 120_000.0),
+            (0x1000000, 35_651_584.0, 4_278_190_080.0, 240_000.0),
+        ];
+        let samples = w * h;
+        return LEVELS
+            .iter()
+            .find(|l| samples <= l.1 && samples * fps <= l.2 && kbps <= l.3)
+            .map_or(LEVELS[8].0, |l| l.0);
+    }
+    // 3.1 up: macroblocks a second and a picture, kbit/s (High allows a
+    // quarter more).
+    const LEVELS: [(i32, f64, f64, f64); 11] = [
+        (0x200, 108_000.0, 3_600.0, 14_000.0),
+        (0x400, 216_000.0, 5_120.0, 20_000.0),
+        (0x800, 245_760.0, 8_192.0, 20_000.0),
+        (0x1000, 245_760.0, 8_192.0, 50_000.0),
+        (0x2000, 522_240.0, 8_704.0, 50_000.0),
+        (0x4000, 589_824.0, 22_080.0, 135_000.0),
+        (0x8000, 983_040.0, 36_864.0, 240_000.0),
+        (0x10000, 2_073_600.0, 36_864.0, 240_000.0),
+        (0x20000, 4_177_920.0, 139_264.0, 240_000.0),
+        (0x40000, 8_355_840.0, 139_264.0, 480_000.0),
+        (0x80000, 16_711_680.0, 139_264.0, 800_000.0),
+    ];
+    let mbs = (w / 16.0).ceil() * (h / 16.0).ceil();
+    let factor = if c.profile == H264Profile::High {
+        1.25
+    } else {
+        1.0
+    };
+    LEVELS
+        .iter()
+        .find(|l| mbs * fps <= l.1 && mbs <= l.2 && kbps <= l.3 * factor)
+        .map_or(LEVELS[10].0, |l| l.0)
 }
 
 /// A format this side made, deleted with it.
@@ -240,9 +299,15 @@ impl Encoder {
                 (Codec::Hevc, true, Transfer::Pq) => HEVC_MAIN_10_HDR10,
                 (Codec::Hevc, true, _) => HEVC_MAIN_10,
                 (Codec::Hevc, false, _) => HEVC_MAIN,
-                _ => AVC_HIGH,
+                _ => match c.profile {
+                    H264Profile::ConstrainedBaseline => AVC_CONSTRAINED_BASELINE,
+                    H264Profile::Main => AVC_MAIN,
+                    H264Profile::High => AVC_HIGH,
+                },
             };
+            // A profile goes with a level: the stream's.
             f.int(c"profile", profile);
+            f.int(c"level", level(&c));
             let (standard, transfer) = match c.transfer {
                 Transfer::Sdr => (STANDARD_BT709, TRANSFER_SDR_VIDEO),
                 Transfer::Pq => (STANDARD_BT2020, TRANSFER_ST2084),
@@ -260,13 +325,15 @@ impl Encoder {
             );
             if s != AMEDIA_OK {
                 // Some encoders refuse a profile they do not name: once
-                // more at their default.
+                // more at the plainer one (Baseline for Constrained
+                // Baseline, before Android 8.1 names it).
                 f.int(
                     c"profile",
-                    if c.codec == Codec::Hevc {
-                        HEVC_MAIN
-                    } else {
-                        AVC_HIGH
+                    match (c.codec, c.profile) {
+                        (Codec::Hevc, _) => HEVC_MAIN,
+                        (_, H264Profile::ConstrainedBaseline) => AVC_BASELINE,
+                        (_, H264Profile::Main) => AVC_MAIN,
+                        (_, H264Profile::High) => AVC_HIGH,
                     },
                 );
                 s = AMediaCodec_configure(
@@ -294,6 +361,31 @@ impl Encoder {
             }
             self.codec = codec;
         }
+        Ok(())
+    }
+
+    /// Sets the running codec's bitrate; a stream begun later opens at it.
+    pub fn set_bitrate(&mut self, bits_per_second: u32) -> Result<(), VideoError> {
+        if !self.codec.is_null() {
+            let f = Format::new();
+            f.int(
+                c"video-bitrate",
+                bits_per_second.min(i32::MAX as u32) as i32,
+            );
+            // SAFETY: a parameter change on the started codec; the format
+            // lives across the call.
+            status("bitrate", unsafe {
+                AMediaCodec_setParameters(self.codec, f.0)
+            })?;
+        }
+        self.config.bitrate = bits_per_second;
+        Ok(())
+    }
+
+    /// Keeps the rate for a stream begun later: a running codec's is
+    /// fixed, its rate control following the pictures' times.
+    pub fn set_frame_rate(&mut self, frame_rate: f64) -> Result<(), VideoError> {
+        self.config.frame_rate = frame_rate;
         Ok(())
     }
 

@@ -12,6 +12,14 @@ impl Encoder {
         Err(VideoError::Unsupported)
     }
 
+    pub fn set_bitrate(&mut self, _: u32) -> Result<(), VideoError> {
+        match *self {}
+    }
+
+    pub fn set_frame_rate(&mut self, _: f64) -> Result<(), VideoError> {
+        match *self {}
+    }
+
     pub fn push(&mut self, _: Picture<'_>, _: Duration, _: bool) -> Result<(), VideoError> {
         match *self {}
     }

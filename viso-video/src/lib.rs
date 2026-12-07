@@ -27,6 +27,14 @@
 //! coded. A [`StreamDecoder`] is the receiving end: the packets decoded as
 //! they come, each picture handed out as soon as it is.
 //!
+//! A live stream's bitrate and frame rate change as it runs
+//! ([`StreamEncoder::set_bitrate`], [`StreamEncoder::set_frame_rate`]), as
+//! a call's congestion control asks. A receiver putting the stream back
+//! together off the network makes a packet of each Annex B access unit
+//! ([`Packet::from_annex_b`]), and learns the stream from the parameter
+//! sets its keyframes bring ([`ParameterSets::from_annex_b`],
+//! [`StreamFormat::from_parameter_sets`]).
+//!
 //! ```ignore
 //! let config = EncoderConfig::new(1920, 1080, 60.0).realtime(true);
 //! let mut stream = viso_video::StreamEncoder::new(config)?;
@@ -51,7 +59,9 @@ pub mod mock;
 use std::time::Duration;
 
 pub use decode::{DecodedFrame, Seek, StreamDecoder, StreamFormat, VideoDecoder};
-pub use encode::{EncoderConfig, Packet, ParameterSets, Picture, StreamEncoder, VideoEncoder};
+pub use encode::{
+    EncoderConfig, H264Profile, Packet, ParameterSets, Picture, StreamEncoder, VideoEncoder,
+};
 pub use viso_media::{Nv12, Transfer, YuvMatrix, hdr};
 
 /// What a stream is coded as.

@@ -3,7 +3,9 @@
 //! software ones. Hardware transforms run asynchronously, asking for input
 //! and announcing output through their events; software ones are driven
 //! in step. Either way pictures come out in the order they went in, never
-//! reordered (no B pictures), each packet as soon as it is coded.
+//! reordered (no B pictures), each packet as soon as it is coded. The mean
+//! bitrate changes on the running transform (`ICodecAPI`); its frame rate
+//! is its media types', fixed while it streams.
 
 use std::collections::VecDeque;
 use std::mem::ManuallyDrop;
@@ -32,14 +34,15 @@ use windows::Win32::Media::MediaFoundation::{
     MFVideoFormat_P010, MFVideoInterlace_Progressive, MFVideoPrimaries_BT709,
     MFVideoPrimaries_BT2020, MFVideoTransFunc_709, MFVideoTransFunc_2084, MFVideoTransFunc_HLG,
     MFVideoTransferMatrix_BT709, MFVideoTransferMatrix_BT2020_10, eAVEncCommonRateControlMode_CBR,
-    eAVEncCommonRateControlMode_UnconstrainedVBR, eAVEncH264VProfile_High,
+    eAVEncCommonRateControlMode_UnconstrainedVBR, eAVEncH264VProfile_Base,
+    eAVEncH264VProfile_ConstrainedBase, eAVEncH264VProfile_High, eAVEncH264VProfile_Main,
     eAVEncH265VProfile_Main_420_8, eAVEncH265VProfile_Main_420_10,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Variant::{VARIANT, VARIANT_0_0, VT_BOOL, VT_UI4};
 use windows::core::{GUID, Interface};
 
-use super::{EncoderConfig, Packet, ParameterSets, Picture, bgra_to_nv12, nal};
+use super::{EncoderConfig, H264Profile, Packet, ParameterSets, Picture, bgra_to_nv12, nal};
 use crate::{Codec, Transfer, VideoError};
 
 /// How long a push or a drain waits on a transform that does nothing.
@@ -158,8 +161,18 @@ impl Encoder {
                     }
                 }
                 // The output type first: an encoder offers its input types
-                // for the stream it is to make.
-                mft.SetOutputType(0, &output_type(config)?, 0)?;
+                // for the stream it is to make. One that does not name
+                // Constrained Baseline is asked for Baseline, which
+                // Microsoft's codes with the constrained tools only.
+                let set = mft.SetOutputType(0, &output_type(config, false)?, 0);
+                if set.is_err()
+                    && config.codec == Codec::H264
+                    && config.profile == H264Profile::ConstrainedBaseline
+                {
+                    mft.SetOutputType(0, &output_type(config, true)?, 0)?;
+                } else {
+                    set?;
+                }
                 mft.SetInputType(0, &input_type(config)?, 0)?;
                 let mut encoder = Encoder {
                     config: *config,
@@ -199,6 +212,24 @@ impl Encoder {
         self.provides = info.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32 != 0;
         let (w, h) = (self.config.width, self.config.height);
         self.out_size = info.cbSize.max(w * h * 3 / 2 + 4096);
+        Ok(())
+    }
+
+    /// Sets the running transform's mean bitrate, which it applies from
+    /// the next picture.
+    pub fn set_bitrate(&mut self, bits_per_second: u32) -> Result<(), VideoError> {
+        let api = self.api.as_ref().ok_or(VideoError::Unsupported)?;
+        // SAFETY: a property set on the started transform.
+        unsafe { api.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &uint(bits_per_second)) }
+            .map_err(failed)?;
+        self.config.bitrate = bits_per_second;
+        Ok(())
+    }
+
+    /// Keeps the rate for the pictures' durations: the transform's is its
+    /// media types', which stay as it started.
+    pub fn set_frame_rate(&mut self, frame_rate: f64) -> Result<(), VideoError> {
+        self.config.frame_rate = frame_rate;
         Ok(())
     }
 
@@ -534,12 +565,16 @@ fn common(t: &IMFMediaType, c: &EncoderConfig) -> windows::core::Result<()> {
     Ok(())
 }
 
-/// The coded stream's type: codec, profile, bitrate.
-fn output_type(c: &EncoderConfig) -> windows::core::Result<IMFMediaType> {
-    let profile = match (c.codec, c.depth()) {
-        (Codec::Hevc, 10) => eAVEncH265VProfile_Main_420_10.0,
-        (Codec::Hevc, _) => eAVEncH265VProfile_Main_420_8.0,
-        _ => eAVEncH264VProfile_High.0,
+/// The coded stream's type: codec, profile (Baseline for Constrained
+/// Baseline where `plain`), bitrate.
+fn output_type(c: &EncoderConfig, plain: bool) -> windows::core::Result<IMFMediaType> {
+    let profile = match (c.codec, c.depth(), c.profile) {
+        (Codec::Hevc, 10, _) => eAVEncH265VProfile_Main_420_10.0,
+        (Codec::Hevc, _, _) => eAVEncH265VProfile_Main_420_8.0,
+        (_, _, H264Profile::ConstrainedBaseline) if plain => eAVEncH264VProfile_Base.0,
+        (_, _, H264Profile::ConstrainedBaseline) => eAVEncH264VProfile_ConstrainedBase.0,
+        (_, _, H264Profile::Main) => eAVEncH264VProfile_Main.0,
+        (_, _, H264Profile::High) => eAVEncH264VProfile_High.0,
     };
     // SAFETY: a new media type, filled in.
     unsafe {

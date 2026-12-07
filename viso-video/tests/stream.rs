@@ -7,8 +7,8 @@
 use std::time::{Duration, Instant};
 
 use viso_video::{
-    Codec, EncoderConfig, Packet, Picture, StreamDecoder, StreamEncoder, StreamFormat, Transfer,
-    VideoError, mock,
+    Codec, EncoderConfig, Packet, ParameterSets, Picture, StreamDecoder, StreamEncoder,
+    StreamFormat, Transfer, VideoError, mock,
 };
 
 fn pts(i: u32, rate: f64) -> Duration {
@@ -143,6 +143,230 @@ fn a_receiver_joins_at_a_keyframe() {
         }
     }
     assert_eq!(first, Some(Some(join as u32)));
+}
+
+/// Codes the mock pictures `indices` names, each shown at its index's time
+/// (gaps where pictures were skipped), one packet each, in realtime.
+fn coded_at(
+    config: EncoderConfig,
+    indices: impl IntoIterator<Item = u32>,
+) -> Option<(Vec<Packet>, ParameterSets)> {
+    let (w, h) = (config.width, config.height);
+    let wide = config.depth() == 10;
+    let mut stream = encoder(config)?;
+    let (mut y, mut uv) = (Vec::new(), Vec::new());
+    let mut packets = Vec::new();
+    for i in indices {
+        mock::planes(i, w, h, wide, &mut y, &mut uv);
+        let picture = mock::picture(w, h, wide, config.transfer, &y, &uv);
+        match stream.push(Picture::Nv12(picture), pts(i, config.frame_rate)) {
+            Err(VideoError::Unsupported) => return None,
+            other => other.unwrap(),
+        }
+        while let Some(p) = stream.next_packet().unwrap() {
+            packets.push(p);
+        }
+    }
+    stream.flush().unwrap();
+    while let Some(p) = stream.next_packet().unwrap() {
+        packets.push(p);
+    }
+    let sets = stream
+        .parameter_sets()
+        .expect("the stream's parameter sets");
+    Some((packets, sets))
+}
+
+/// A picture decoded: the index it carries, its time and its size.
+type Seen = (Option<u32>, Duration, (u32, u32));
+
+/// Every picture `d` hands out, waiting up to a second for more while
+/// fewer than `want` are out.
+fn take_frames(d: &mut StreamDecoder, seen: &mut Vec<Seen>, want: usize) {
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        let wait = if seen.len() >= want {
+            Duration::ZERO
+        } else {
+            deadline.saturating_duration_since(Instant::now())
+        };
+        match d.wait_frame(wait) {
+            Ok(Some(f)) => seen.push((
+                mock::counter(&f.picture),
+                f.pts,
+                (f.picture.width, f.picture.height),
+            )),
+            Ok(None) | Err(_) => return,
+        }
+    }
+}
+
+#[test]
+fn an_annex_b_stream_with_its_sets_in_band_decodes_through_its_own_format() {
+    // Pictures skipped as a sender under congestion skips them: every
+    // third, then a run.
+    let indices: Vec<u32> = (0..40)
+        .filter(|i| i % 3 != 2 && !(20..26).contains(i))
+        .collect();
+    for config in [
+        EncoderConfig::new(320, 180, 30.0),
+        EncoderConfig::new(320, 180, 30.0).codec(Codec::Hevc),
+        EncoderConfig::new(320, 180, 30.0)
+            .codec(Codec::Hevc)
+            .transfer(Transfer::Pq),
+    ] {
+        // 180 rows code as 192 (H.264) or a multiple of HEVC's block,
+        // cropped back.
+        let config = config
+            .keyframe_interval(10)
+            .realtime(true)
+            .bitrate(2_000_000);
+        let Some((packets, sets)) = coded_at(config, indices.iter().copied()) else {
+            continue;
+        };
+        assert_eq!(packets.len(), indices.len());
+        // What crosses the network: access units in Annex B, keyframes led
+        // by their parameter sets.
+        let units: Vec<(Vec<u8>, Duration, bool)> = packets
+            .iter()
+            .map(|p| (p.annex_b(&sets), p.pts, p.keyframe))
+            .collect();
+        let codec = config.codec;
+        let mut d: Option<StreamDecoder> = None;
+        let mut seen = Vec::new();
+        for (au, at, key) in &units {
+            if d.is_none() {
+                let sets = ParameterSets::from_annex_b(codec, au).expect("a keyframe's sets");
+                let format = StreamFormat::from_parameter_sets(codec, sets).unwrap();
+                assert_eq!(
+                    (format.width, format.height, format.transfer),
+                    (320, 180, config.transfer),
+                    "{codec:?}"
+                );
+                let Some(made) = decoder(format) else {
+                    return;
+                };
+                d = Some(made);
+            }
+            let d = d.as_mut().unwrap();
+            let packet = Packet::from_annex_b(codec, au, *at);
+            assert_eq!(packet.keyframe, *key);
+            d.push(&packet).unwrap();
+            take_frames(d, &mut seen, 0);
+        }
+        let d = d.as_mut().unwrap();
+        take_frames(d, &mut seen, units.len());
+        let want: Vec<_> = indices.iter().map(|&i| (Some(i), pts(i, 30.0))).collect();
+        let near = seen.len() == want.len()
+            && seen.iter().zip(&want).all(|(a, b)| {
+                a.0 == b.0 && a.1.abs_diff(b.1) < Duration::from_millis(1) && a.2 == (320, 180)
+            });
+        assert!(near, "{codec:?}: {seen:?}");
+    }
+}
+
+#[test]
+fn a_lost_picture_fails_at_most_until_the_next_keyframe() {
+    for codec in [Codec::H264, Codec::Hevc] {
+        let config = EncoderConfig::new(320, 192, 30.0)
+            .codec(codec)
+            .keyframe_interval(10)
+            .realtime(true)
+            .bitrate(2_000_000);
+        let Some((packets, sets)) = coded_at(config, 0..30) else {
+            continue;
+        };
+        assert!(packets[10].keyframe && packets[20].keyframe);
+        let format = StreamFormat::from_parameter_sets(codec, sets).unwrap();
+        let Some(mut d) = decoder(format) else {
+            return;
+        };
+        let mut seen = Vec::new();
+        let mut refused = 0;
+        for (i, p) in packets.iter().enumerate() {
+            // The fourth picture is lost on the way, and the eighth arrives
+            // as garbage.
+            if i == 4 {
+                continue;
+            }
+            let p = if i == 8 {
+                Packet {
+                    data: vec![0, 0, 0, 3, 0x41, 0xff, 0x13],
+                    ..p.clone()
+                }
+            } else {
+                p.clone()
+            };
+            if d.push(&p).is_err() {
+                refused += 1;
+            }
+            take_frames(&mut d, &mut seen, 0);
+        }
+        take_frames(&mut d, &mut seen, 25);
+        let shown: Vec<u32> = seen.iter().filter_map(|f| f.0).collect();
+        // Every picture before the loss and from the next keyframe on is
+        // there, whole; between, the decoder may refuse or show what it
+        // can.
+        for n in (0..4).chain(10..30) {
+            assert!(
+                shown.contains(&n),
+                "{codec:?}: picture {n} in {seen:?}, {refused} refused"
+            );
+        }
+        let after: Vec<u32> = shown.iter().copied().filter(|&n| n >= 10).collect();
+        assert_eq!(after, (10..30).collect::<Vec<_>>(), "{codec:?}");
+    }
+}
+
+#[test]
+fn new_parameter_sets_in_band_start_the_decoder_over_on_them() {
+    // A sender that changes its size: a new stream, new sets at its first
+    // keyframe.
+    let small = EncoderConfig::new(320, 192, 30.0).realtime(true);
+    let large = EncoderConfig::new(640, 360, 30.0).realtime(true);
+    let Some((first, first_sets)) = coded_at(small.bitrate(2_000_000), 0..10) else {
+        return;
+    };
+    let Some((second, second_sets)) = coded_at(large.bitrate(4_000_000), 10..20) else {
+        return;
+    };
+    assert_ne!(first_sets, second_sets);
+    let format = StreamFormat::from_parameter_sets(Codec::H264, first_sets.clone()).unwrap();
+    let Some(mut d) = decoder(format) else {
+        return;
+    };
+    let mut seen = Vec::new();
+    for (packets, sets, size) in [
+        (&first, &first_sets, (320, 192)),
+        (&second, &second_sets, (640, 360)),
+    ] {
+        for p in packets {
+            let au = p.annex_b(sets);
+            d.push(&Packet::from_annex_b(Codec::H264, &au, p.pts))
+                .unwrap();
+            // Each picture taken before the next packet: one left in the
+            // old decoder would go with it.
+            let had = seen.len();
+            take_frames(&mut d, &mut seen, had + 1);
+        }
+        assert_eq!((d.format().width, d.format().height), size);
+    }
+    let want: Vec<Seen> = (0..20)
+        .map(|i| {
+            (
+                Some(i),
+                pts(i, 30.0),
+                if i < 10 { (320, 192) } else { (640, 360) },
+            )
+        })
+        .collect();
+    let times_near = seen.len() == want.len()
+        && seen
+            .iter()
+            .zip(&want)
+            .all(|(a, b)| a.0 == b.0 && a.2 == b.2 && a.1.abs_diff(b.1) < Duration::from_millis(1));
+    assert!(times_near, "{seen:?}");
+    assert_eq!(d.format().sets, second_sets);
 }
 
 /// A 1080p stream coded and decoded a picture at a time, as a remote

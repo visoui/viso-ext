@@ -55,6 +55,25 @@ pub use nal::ParameterSets;
 
 use crate::{Codec, VideoError};
 
+/// The H.264 profile a stream is coded in: the tools a decoder must have.
+///
+/// A MediaCodec or Media Foundation encoder without the profile asked for
+/// may code a lower one (Android's software encoder codes no High); the
+/// coded one is the second byte of the SPS in
+/// [`StreamEncoder::parameter_sets`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum H264Profile {
+    /// Constrained Baseline (`profile_idc` 66, `constraint_set1_flag`): what
+    /// every decoder takes, a WebRTC peer's `42e0xx`. An encoder that names
+    /// no such profile (VideoToolbox before macOS 12 and iOS 15, MediaCodec
+    /// before Android 8.1, some Media Foundation transforms) is asked for
+    /// Baseline, whose tools beyond it none of them uses.
+    ConstrainedBaseline,
+    Main,
+    #[default]
+    High,
+}
+
 /// How pictures are coded.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EncoderConfig {
@@ -64,6 +83,8 @@ pub struct EncoderConfig {
     pub frame_rate: f64,
     /// [`Codec::H264`] or [`Codec::Hevc`].
     pub codec: Codec,
+    /// The profile of an H.264 stream; HEVC's follows from its depth.
+    pub profile: H264Profile,
     /// The mean bits a second the coder aims at.
     pub bitrate: u32,
     /// The most pictures between two a decoder can begin at.
@@ -85,6 +106,7 @@ impl EncoderConfig {
             height,
             frame_rate,
             codec: Codec::H264,
+            profile: H264Profile::High,
             bitrate: (pixels * 0.1).clamp(100_000.0, 200_000_000.0) as u32,
             keyframe_interval: (frame_rate * 2.0).round().max(1.0) as u32,
             transfer: Transfer::Sdr,
@@ -94,6 +116,12 @@ impl EncoderConfig {
 
     pub fn codec(mut self, codec: Codec) -> EncoderConfig {
         self.codec = codec;
+        self
+    }
+
+    /// The H.264 profile; ignored for HEVC.
+    pub fn profile(mut self, profile: H264Profile) -> EncoderConfig {
+        self.profile = profile;
         self
     }
 
@@ -135,10 +163,25 @@ impl EncoderConfig {
                 self.width, self.height
             )));
         }
-        if self.frame_rate.is_nan() || self.frame_rate <= 0.0 {
-            return Err(VideoError::Encode("no frame rate".into()));
-        }
+        check_frame_rate(self.frame_rate)
+    }
+}
+
+fn check_frame_rate(frame_rate: f64) -> Result<(), VideoError> {
+    if frame_rate.is_finite() && frame_rate > 0.0 {
         Ok(())
+    } else {
+        Err(VideoError::Encode(format!(
+            "a frame rate of {frame_rate} a second"
+        )))
+    }
+}
+
+fn check_bitrate(bits_per_second: u32) -> Result<(), VideoError> {
+    if bits_per_second > 0 {
+        Ok(())
+    } else {
+        Err(VideoError::Encode("a bitrate of nothing".into()))
     }
 }
 
@@ -191,6 +234,21 @@ pub struct Packet {
 }
 
 impl Packet {
+    /// The access unit `data` (an Annex B byte stream: a start code before
+    /// each NAL unit, as a network receiver puts one together) as a packet
+    /// for [`StreamDecoder::push`](crate::StreamDecoder::push), shown at
+    /// `pts`: a keyframe where it holds an IDR picture (an IRAP one in
+    /// HEVC). Every unit stays, parameter sets too, so a keyframe that
+    /// brings its own needs nothing else to begin decoding at.
+    pub fn from_annex_b(codec: Codec, data: &[u8], pts: Duration) -> Packet {
+        let units = nal::split_annex_b(data);
+        Packet {
+            keyframe: units.iter().any(|u| nal::is_key(codec, u)),
+            data: nal::length_prefixed(units),
+            pts,
+        }
+    }
+
     /// The packet as an Annex B byte stream, each unit after a start code,
     /// a keyframe led by `sets` so a decoder joining there can begin.
     pub fn annex_b(&self, sets: &ParameterSets) -> Vec<u8> {
@@ -258,8 +316,41 @@ impl StreamEncoder {
         })
     }
 
+    /// How it codes: as made, with the bitrate and frame rate last set.
     pub fn config(&self) -> &EncoderConfig {
         &self.config
+    }
+
+    /// Aims the coder at `bits_per_second` from the next picture on, in the
+    /// same stream: no keyframe, nothing restarted. How fast the packets
+    /// settle at it is the coder's rate control's; one short of bits may
+    /// drop pictures (no packet comes for them).
+    pub fn set_bitrate(&mut self, bits_per_second: u32) -> Result<(), VideoError> {
+        check_bitrate(bits_per_second)?;
+        self.inner.set_bitrate(bits_per_second)?;
+        self.config.bitrate = bits_per_second;
+        Ok(())
+    }
+
+    /// The pictures a second the coder budgets its bits for, where the
+    /// stream is sent at a rate other than the one it was made for (a call
+    /// sending fewer pictures under congestion). Pictures may come at any
+    /// times regardless: each is coded at its own.
+    ///
+    /// VideoToolbox takes it as it codes. MediaCodec and GStreamer keep the
+    /// rate they started at until a stream begun after
+    /// [`flush`](Self::flush) starts at the new one; Media Foundation keeps
+    /// its own, the new rate setting only the pictures' durations. Each
+    /// picture is still coded at its own time (MediaCodec's encoders pace
+    /// their bits by those times, as the platform asks of them), but one
+    /// that budgets each picture by its starting rate comes out under its
+    /// bitrate while pictures come slower: an encoder is best made at the
+    /// highest rate it will run at.
+    pub fn set_frame_rate(&mut self, frame_rate: f64) -> Result<(), VideoError> {
+        check_frame_rate(frame_rate)?;
+        self.inner.set_frame_rate(frame_rate)?;
+        self.config.frame_rate = frame_rate;
+        Ok(())
     }
 
     /// Codes `picture`, shown at `pts`, after every picture before it.

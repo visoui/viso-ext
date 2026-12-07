@@ -1,5 +1,7 @@
 //! macOS and iOS: a VideoToolbox decompression session over the stream's
-//! parameter sets, in hardware. Each packet is decoded as it is pushed;
+//! parameter sets, in hardware. Each packet is decoded as it is pushed,
+//! its sample holding the picture's own units (parameter sets in it are
+//! the format's, and are left out, as are delimiters);
 //! the session hands its pixel buffer (bi-planar `420v`, or `x420` for a
 //! 10-bit stream) back on its own thread into a queue, and a picture is
 //! handed out locked for reading, in place, until the next is asked for.
@@ -11,6 +13,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use super::stream::StreamFormat;
+use crate::encode::nal;
 use crate::{Codec, Nv12, Packet, VideoError, YuvMatrix};
 
 type CFTypeRef = *const c_void;
@@ -224,6 +227,7 @@ impl Drop for Held {
 
 pub(crate) struct Stream {
     session: *mut c_void,
+    codec: Codec,
     format: Cf,
     shared: Arc<Shared>,
     /// The reference the session's callback holds, given back on drop.
@@ -373,6 +377,7 @@ impl Stream {
             );
             Ok(Stream {
                 session,
+                codec: f.codec,
                 format,
                 shared,
                 refcon,
@@ -388,7 +393,18 @@ impl Stream {
     }
 
     pub(crate) fn push(&mut self, packet: &Packet) -> Result<(), VideoError> {
-        let data = &packet.data;
+        let codec = self.codec;
+        let left_out = |u: &[u8]| nal::is_parameter_set(codec, u) || nal::is_delimiter(codec, u);
+        let picture;
+        let data = if packet.units().any(left_out) {
+            picture = nal::length_prefixed(packet.units().filter(|u| !left_out(u)));
+            &picture
+        } else {
+            &packet.data
+        };
+        if data.is_empty() {
+            return Ok(());
+        }
         let pts = CMTime {
             value: packet.pts.as_nanos() as i64,
             timescale: 1_000_000_000,

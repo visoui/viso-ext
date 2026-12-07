@@ -5,7 +5,7 @@
 //! thread into a queue the encoder drains.
 
 use std::collections::VecDeque;
-use std::ffi::c_void;
+use std::ffi::{c_char, c_void};
 use std::ptr;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -13,7 +13,7 @@ use std::time::Duration;
 use viso_media::Transfer;
 
 use super::nal::{self, ParameterSets};
-use super::{EncoderConfig, Packet, Picture};
+use super::{EncoderConfig, H264Profile, Packet, Picture};
 use crate::{Codec, VideoError};
 
 type CFTypeRef = *const c_void;
@@ -166,6 +166,8 @@ unsafe extern "C" {
     #[cfg(target_os = "macos")]
     static kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: CFStringRef;
     static kVTVideoEncoderSpecification_EnableLowLatencyRateControl: CFStringRef;
+    static kVTProfileLevel_H264_Baseline_AutoLevel: CFStringRef;
+    static kVTProfileLevel_H264_Main_AutoLevel: CFStringRef;
     static kVTProfileLevel_H264_High_AutoLevel: CFStringRef;
     static kVTProfileLevel_HEVC_Main_AutoLevel: CFStringRef;
     static kVTProfileLevel_HEVC_Main10_AutoLevel: CFStringRef;
@@ -195,6 +197,32 @@ unsafe extern "C" {
     ) -> OSStatus;
     fn VTCompressionSessionCompleteFrames(session: *mut c_void, until: CMTime) -> OSStatus;
     fn VTCompressionSessionInvalidate(session: *mut c_void);
+}
+
+unsafe extern "C" {
+    fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+}
+
+/// `kVTProfileLevel_H264_ConstrainedBaseline_AutoLevel`, looked up as the
+/// program runs (VideoToolbox has it from macOS 12 and iOS 15); before
+/// then, Baseline, which VideoToolbox codes with the constrained tools only.
+fn constrained_baseline() -> CFStringRef {
+    // `RTLD_DEFAULT`: every image loaded.
+    let everywhere = ptr::without_provenance_mut::<c_void>(usize::MAX - 1);
+    // SAFETY: a lookup of a data symbol by its NUL-terminated name; where
+    // found, it is the framework's `CFStringRef` constant, and the
+    // framework stays loaded.
+    unsafe {
+        let found = dlsym(
+            everywhere,
+            c"kVTProfileLevel_H264_ConstrainedBaseline_AutoLevel".as_ptr(),
+        );
+        if found.is_null() {
+            kVTProfileLevel_H264_Baseline_AutoLevel
+        } else {
+            *found.cast::<CFStringRef>()
+        }
+    }
 }
 
 /// A Core Foundation object this side holds a reference to.
@@ -517,10 +545,12 @@ impl Encoder {
                 kVTCompressionPropertyKey_AllowFrameReordering,
                 kCFBooleanFalse,
             );
-            let profile = match (c.codec, c.depth()) {
-                (Codec::Hevc, 10) => kVTProfileLevel_HEVC_Main10_AutoLevel,
-                (Codec::Hevc, _) => kVTProfileLevel_HEVC_Main_AutoLevel,
-                _ => kVTProfileLevel_H264_High_AutoLevel,
+            let profile = match (c.codec, c.depth(), c.profile) {
+                (Codec::Hevc, 10, _) => kVTProfileLevel_HEVC_Main10_AutoLevel,
+                (Codec::Hevc, _, _) => kVTProfileLevel_HEVC_Main_AutoLevel,
+                (_, _, H264Profile::ConstrainedBaseline) => constrained_baseline(),
+                (_, _, H264Profile::Main) => kVTProfileLevel_H264_Main_AutoLevel,
+                (_, _, H264Profile::High) => kVTProfileLevel_H264_High_AutoLevel,
             };
             status(
                 "profile",
@@ -654,6 +684,38 @@ impl Encoder {
             );
             status("encode", s)
         }
+    }
+
+    /// Sets `key` of the session to `value`, where it is open (it opens
+    /// with the config's).
+    fn set(&mut self, what: &str, key: CFStringRef, value: Cf) -> Result<(), VideoError> {
+        if self.session.is_null() {
+            return Ok(());
+        }
+        // SAFETY: the open session; it retains the value.
+        status(what, unsafe {
+            VTSessionSetProperty(self.session, key, value.0)
+        })
+    }
+
+    pub fn set_bitrate(&mut self, bits_per_second: u32) -> Result<(), VideoError> {
+        let rate = number_i32(bits_per_second.min(i32::MAX as u32) as i32);
+        // SAFETY: VideoToolbox's constant key.
+        self.set(
+            "bitrate",
+            unsafe { kVTCompressionPropertyKey_AverageBitRate },
+            rate,
+        )?;
+        self.config.bitrate = bits_per_second;
+        Ok(())
+    }
+
+    pub fn set_frame_rate(&mut self, frame_rate: f64) -> Result<(), VideoError> {
+        // SAFETY: VideoToolbox's constant key.
+        let key = unsafe { kVTCompressionPropertyKey_ExpectedFrameRate };
+        self.set("frame rate", key, number_f64(frame_rate))?;
+        self.config.frame_rate = frame_rate;
+        Ok(())
     }
 
     fn check(&self) -> Result<(), VideoError> {
