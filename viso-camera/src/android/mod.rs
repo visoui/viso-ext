@@ -33,6 +33,7 @@ macro_rules! env_call {
 
 use viso_common::{Completer, PermissionState, Reply, ServiceError, ServiceResult, reply};
 
+mod buffer;
 mod capture;
 
 pub(crate) use capture::{cameras, open};

@@ -3,20 +3,25 @@
 //! source element opened to read its modes, and played through the
 //! framework's GStreamer sink path ([`viso_media::gstreamer_live`]): in its
 //! mode nearest the request, raw where it has that mode so, else JPEG
-//! decoded.
+//! decoded. While it plays and a tap listens, each picture the player's
+//! sink takes is mapped for the taps, on GStreamer's streaming thread.
 //!
 //! The libraries are opened on first use, so a program runs where GStreamer
 //! is not installed and only lists no camera.
 
-use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
+use std::ffi::{CStr, c_char, c_int, c_uint, c_ulong, c_void};
 use std::ptr;
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
-use viso_media::{CameraFacing, CameraInfo, CameraRequest, LiveSource, VideoError};
+use viso_media::{
+    CameraFacing, CameraInfo, CameraRequest, Frame, LiveSource, VideoError, VideoEvent, YuvMatrix,
+};
 
 use viso_common::{PermissionState, Reply};
 
 use crate::mode::{self, CameraMode};
+use crate::tap::{self, TapFrame, TapPixels};
 
 type GstElement = c_void;
 type GstCaps = c_void;
@@ -24,6 +29,13 @@ type GstStructure = c_void;
 type GstPad = c_void;
 type GstDevice = c_void;
 type GstDeviceMonitor = c_void;
+type GstBuffer = c_void;
+type GstPadProbeInfo = c_void;
+
+/// `GstPadProbeCallback`.
+type ProbeCallback = unsafe extern "C" fn(*mut GstPad, *mut GstPadProbeInfo, *mut c_void) -> c_int;
+/// `GDestroyNotify`.
+type DestroyNotify = unsafe extern "C" fn(*mut c_void);
 
 /// `GList`.
 #[repr(C)]
@@ -40,7 +52,39 @@ struct GError {
     message: *const c_char,
 }
 
+/// `GstMapInfo`.
+#[repr(C)]
+struct MapInfo {
+    memory: *mut c_void,
+    flags: c_uint,
+    data: *mut u8,
+    size: usize,
+    maxsize: usize,
+    user_data: [*mut c_void; 4],
+    reserved: [*mut c_void; 4],
+}
+
+/// The head of `GstVideoMeta`: where a buffer's planes lie.
+#[repr(C)]
+struct VideoMeta {
+    flags: c_uint,
+    info: *const c_void,
+    buffer: *mut c_void,
+    frame_flags: c_uint,
+    format: c_int,
+    id: c_int,
+    width: c_uint,
+    height: c_uint,
+    n_planes: c_uint,
+    offset: [usize; 4],
+    stride: [c_int; 4],
+}
+
 const STATE_READY: c_uint = 2;
+const MAP_READ: c_uint = 1 << 0;
+/// `GST_PAD_PROBE_TYPE_BUFFER`.
+const PROBE_BUFFER: c_uint = 1 << 4;
+const PROBE_OK: c_int = 1;
 
 /// The entry points used, out of the libraries opened once for the process
 /// and never closed.
@@ -72,6 +116,21 @@ struct Gst {
     device_create_element: unsafe extern "C" fn(*mut GstDevice, *const c_char) -> *mut GstElement,
     list_free: unsafe extern "C" fn(*mut List),
     free: unsafe extern "C" fn(*mut c_void),
+    pad_get_peer: unsafe extern "C" fn(*mut GstPad) -> *mut GstPad,
+    pad_get_parent_element: unsafe extern "C" fn(*mut GstPad) -> *mut GstElement,
+    pad_get_current_caps: unsafe extern "C" fn(*mut GstPad) -> *mut GstCaps,
+    pad_add_probe: unsafe extern "C" fn(
+        *mut GstPad,
+        c_uint,
+        ProbeCallback,
+        *mut c_void,
+        Option<DestroyNotify>,
+    ) -> c_ulong,
+    pad_probe_info_get_buffer: unsafe extern "C" fn(*mut GstPadProbeInfo) -> *mut GstBuffer,
+    buffer_map: unsafe extern "C" fn(*mut GstBuffer, *mut MapInfo, c_uint) -> c_int,
+    buffer_unmap: unsafe extern "C" fn(*mut GstBuffer, *mut MapInfo),
+    /// From `libgstvideo-1.0`, where it is installed.
+    buffer_get_video_meta: Option<unsafe extern "C" fn(*mut GstBuffer) -> *mut VideoMeta>,
 }
 
 // SAFETY: the table holds plain function pointers into libraries that stay
@@ -122,6 +181,7 @@ impl Gst {
     fn load() -> Option<Gst> {
         let gst = Library::open(c"libgstreamer-1.0.so.0")?;
         let glib = Library::open(c"libglib-2.0.so.0")?;
+        let video = Library::open(c"libgstvideo-1.0.so.0");
         // SAFETY: each symbol is given its C signature from the GStreamer and
         // GLib headers.
         let table = unsafe {
@@ -151,6 +211,16 @@ impl Gst {
                 device_create_element: gst.get(c"gst_device_create_element")?,
                 list_free: glib.get(c"g_list_free")?,
                 free: glib.get(c"g_free")?,
+                pad_get_peer: gst.get(c"gst_pad_get_peer")?,
+                pad_get_parent_element: gst.get(c"gst_pad_get_parent_element")?,
+                pad_get_current_caps: gst.get(c"gst_pad_get_current_caps")?,
+                pad_add_probe: gst.get(c"gst_pad_add_probe")?,
+                pad_probe_info_get_buffer: gst.get(c"gst_pad_probe_info_get_buffer")?,
+                buffer_map: gst.get(c"gst_buffer_map")?,
+                buffer_unmap: gst.get(c"gst_buffer_unmap")?,
+                buffer_get_video_meta: video
+                    .as_ref()
+                    .and_then(|video| video.get(c"gst_buffer_get_video_meta")),
             }
         };
         // SAFETY: the C signatures of `gst_init_check` and `g_error_free`;
@@ -205,13 +275,325 @@ pub(crate) fn open(request: &CameraRequest) -> Result<Box<dyn LiveSource>, Video
         None => "video/x-raw".to_owned(),
     };
     // SAFETY: the source is handed over; where the player could not take
-    // it, it is released here.
-    unsafe {
+    // it, it is released here. Taken, it lies in the player's pipeline,
+    // which keeps it while the player is held here.
+    let live = unsafe {
         viso_media::gstreamer_live(source.cast(), &caps, Some(info.facing)).inspect_err(|e| {
             if *e == VideoError::Unsupported {
                 (gst.object_unref)(source);
             }
-        })
+        })?
+    };
+    let playing = Arc::new(AtomicBool::new(false));
+    // SAFETY: as above.
+    unsafe {
+        listen(
+            gst,
+            source,
+            Probe {
+                facing: info.facing,
+                playing: Arc::clone(&playing),
+            },
+        )
+    };
+    Ok(Box::new(Tapped { live, playing }))
+}
+
+/// A camera's player, telling the probe on its sink whether it plays.
+struct Tapped {
+    live: Box<dyn LiveSource>,
+    playing: Arc<AtomicBool>,
+}
+
+impl LiveSource for Tapped {
+    fn poll(&mut self) -> Option<VideoEvent> {
+        self.live.poll()
+    }
+
+    fn frame(&mut self) -> Option<Frame<'_>> {
+        self.live.frame()
+    }
+
+    fn play(&mut self) {
+        self.playing.store(true, Ordering::Relaxed);
+        self.live.play();
+    }
+
+    fn pause(&mut self) {
+        self.playing.store(false, Ordering::Relaxed);
+        self.live.pause();
+    }
+
+    fn is_playing(&self) -> bool {
+        self.live.is_playing()
+    }
+}
+
+impl Drop for Tapped {
+    fn drop(&mut self) {
+        self.playing.store(false, Ordering::Relaxed);
+    }
+}
+
+/// What a probe on a camera's sink knows: which way the camera faces, and
+/// whether it plays.
+struct Probe {
+    facing: CameraFacing,
+    playing: Arc<AtomicBool>,
+}
+
+/// Puts `probe` on the pad of the sink at the end of the chain `source`
+/// starts, which sees each picture the player takes, converted.
+///
+/// # Safety
+///
+/// `source` is a live element linked down to a sink.
+unsafe fn listen(gst: &Gst, source: *mut GstElement, probe: Probe) {
+    /// Frees the probe's state with the probe.
+    unsafe extern "C" fn release(probe: *mut c_void) {
+        // SAFETY: the box handed over with the probe, freed once, as it goes.
+        drop(unsafe { Box::from_raw(probe.cast::<Probe>()) });
+    }
+    // SAFETY: the caller's source; each pad and element along the chain is
+    // a reference of this call's, released once; the last pad is the sink's,
+    // which takes the probe and frees its state with it.
+    unsafe {
+        let mut pad = (gst.element_get_static_pad)(source, c"src".as_ptr());
+        let mut last: *mut GstPad = ptr::null_mut();
+        while !pad.is_null() {
+            let peer = (gst.pad_get_peer)(pad);
+            (gst.object_unref)(pad);
+            pad = ptr::null_mut();
+            if peer.is_null() {
+                break;
+            }
+            if !last.is_null() {
+                (gst.object_unref)(last);
+            }
+            last = peer;
+            let element = (gst.pad_get_parent_element)(peer);
+            if !element.is_null() {
+                pad = (gst.element_get_static_pad)(element, c"src".as_ptr());
+                (gst.object_unref)(element);
+            }
+        }
+        if last.is_null() {
+            return;
+        }
+        let state = Box::into_raw(Box::new(probe)).cast();
+        (gst.pad_add_probe)(last, PROBE_BUFFER, on_buffer, state, Some(release));
+        (gst.object_unref)(last);
+    }
+}
+
+/// A buffer reaching the sink: mapped for the taps while the camera plays
+/// and a tap listens.
+unsafe extern "C" fn on_buffer(
+    pad: *mut GstPad,
+    info: *mut GstPadProbeInfo,
+    probe: *mut c_void,
+) -> c_int {
+    // SAFETY: the state the probe was put on with, alive while it is.
+    let probe = unsafe { &*probe.cast::<Probe>() };
+    if probe.playing.load(Ordering::Relaxed)
+        && tap::tapping()
+        && let Some(gst) = gst()
+    {
+        // SAFETY: the pad and the probe's info, live for the call.
+        unsafe {
+            hand(
+                gst,
+                pad,
+                (gst.pad_probe_info_get_buffer)(info),
+                probe.facing,
+            )
+        };
+    }
+    PROBE_OK
+}
+
+/// What a sink's caps say of its pictures: their size, and NV12's
+/// encoding, else BGRA; `None` for pictures in other texels.
+struct Shape {
+    width: u32,
+    height: u32,
+    nv12: Option<(YuvMatrix, bool)>,
+}
+
+impl Shape {
+    /// # Safety
+    ///
+    /// `caps` is live caps.
+    unsafe fn of(gst: &Gst, caps: *mut GstCaps) -> Option<Shape> {
+        // SAFETY: the caller's caps, read into locals.
+        unsafe {
+            let structure = (gst.caps_get_structure)(caps, 0);
+            let (mut width, mut height) = (0, 0);
+            if structure.is_null()
+                || (gst.structure_get_int)(structure, c"width".as_ptr(), &mut width) == 0
+                || (gst.structure_get_int)(structure, c"height".as_ptr(), &mut height) == 0
+                || width <= 0
+                || height <= 0
+            {
+                return None;
+            }
+            let text = |name: &CStr| {
+                let value = (gst.structure_get_string)(structure, name.as_ptr());
+                (!value.is_null()).then(|| CStr::from_ptr(value).to_bytes())
+            };
+            let nv12 = match text(c"format")? {
+                b"NV12" => true,
+                b"BGRA" => false,
+                // Linear NV12 in a dma-buf, as the sink asks for.
+                b"DMA_DRM"
+                    if matches!(
+                        text(c"drm-format"),
+                        Some(b"NV12" | b"NV12:0x0000000000000000")
+                    ) =>
+                {
+                    true
+                }
+                _ => return None,
+            };
+            Some(Shape {
+                width: width as u32,
+                height: height as u32,
+                nv12: nv12.then(|| colors(text(c"colorimetry"), height as u32)),
+            })
+        }
+    }
+}
+
+/// The matrix and range the caps' `colorimetry` names, for a picture
+/// `height` rows tall where it names none.
+fn colors(colorimetry: Option<&[u8]>, height: u32) -> (YuvMatrix, bool) {
+    let by_height = if height >= 720 {
+        YuvMatrix::Bt709
+    } else {
+        YuvMatrix::Bt601
+    };
+    match colorimetry {
+        Some(b"bt601" | b"smpte170m") => (YuvMatrix::Bt601, false),
+        Some(b"bt709" | b"smpte240m") => (YuvMatrix::Bt709, false),
+        Some(b"bt2020" | b"bt2020-10" | b"bt2100-pq" | b"bt2100-hlg") => (YuvMatrix::Bt2020, false),
+        Some(b"jpeg") => (YuvMatrix::Bt601, true),
+        // Range, matrix, transfer and primaries by number.
+        Some(fields) => {
+            let mut parts = fields.split(|&b| b == b':');
+            let (range, matrix) = (parts.next(), parts.next());
+            let matrix = match matrix {
+                Some(b"3" | b"5") => YuvMatrix::Bt709,
+                Some(b"4") => YuvMatrix::Bt601,
+                Some(b"6") => YuvMatrix::Bt2020,
+                _ => by_height,
+            };
+            (matrix, range == Some(b"1"))
+        }
+        None => (by_height, false),
+    }
+}
+
+/// Lends the taps the picture in `buffer`, as the caps of `pad` say it is
+/// laid out: mapped for reading while they look.
+///
+/// # Safety
+///
+/// `pad` is a live pad, and `buffer` null or a buffer reaching it.
+unsafe fn hand(gst: &Gst, pad: *mut GstPad, buffer: *mut GstBuffer, facing: CameraFacing) {
+    if buffer.is_null() {
+        return;
+    }
+    let time = tap::now();
+    // SAFETY: the caller's pad and buffer; the caps are a reference
+    // released once read; the buffer is mapped for reading around the reads
+    // of its bytes, its metadata read in place.
+    unsafe {
+        let caps = (gst.pad_get_current_caps)(pad);
+        if caps.is_null() {
+            return;
+        }
+        let shape = Shape::of(gst, caps);
+        (gst.mini_object_unref)(caps);
+        let Some(shape) = shape else {
+            return;
+        };
+        let (width, height) = (shape.width as usize, shape.height as usize);
+        let planes = if shape.nv12.is_some() { 2 } else { 1 };
+        let (offsets, strides) = match gst
+            .buffer_get_video_meta
+            .and_then(|get| get(buffer).as_ref())
+        {
+            Some(meta) => {
+                if (meta.n_planes as usize) < planes
+                    || meta.stride[..planes].iter().any(|&s| s <= 0)
+                {
+                    return;
+                }
+                (
+                    [meta.offset[0], meta.offset[1]],
+                    [meta.stride[0] as usize, meta.stride[1].max(0) as usize],
+                )
+            }
+            // As GStreamer lays a picture out without: rows rounded up to
+            // four bytes, the chroma after an even number of luma rows.
+            None if planes == 2 => {
+                let stride = width.next_multiple_of(4);
+                ([0, stride * height.next_multiple_of(2)], [stride, stride])
+            }
+            None => ([0, 0], [width * 4, 0]),
+        };
+        let mut map = MapInfo {
+            memory: ptr::null_mut(),
+            flags: 0,
+            data: ptr::null_mut(),
+            size: 0,
+            maxsize: 0,
+            user_data: [ptr::null_mut(); 4],
+            reserved: [ptr::null_mut(); 4],
+        };
+        if (gst.buffer_map)(buffer, &mut map, MAP_READ) == 0 {
+            return;
+        }
+        if !map.data.is_null() {
+            let bytes = std::slice::from_raw_parts(map.data, map.size);
+            let pixels = match shape.nv12 {
+                Some((matrix, full_range)) => {
+                    let chroma = width.next_multiple_of(2);
+                    tap::rows(bytes, offsets[0], strides[0], height, width)
+                        .zip(tap::rows(
+                            bytes,
+                            offsets[1],
+                            strides[1],
+                            height.div_ceil(2),
+                            chroma,
+                        ))
+                        .map(|(y, uv)| TapPixels::Nv12 {
+                            y,
+                            y_stride: strides[0],
+                            uv,
+                            uv_stride: strides[1],
+                            matrix,
+                            full_range,
+                        })
+                }
+                None => tap::rows(bytes, offsets[0], strides[0], height, width * 4).map(|data| {
+                    TapPixels::Bgra {
+                        data,
+                        stride: strides[0],
+                    }
+                }),
+            };
+            if let Some(pixels) = pixels {
+                tap::hand(&TapFrame {
+                    width: shape.width,
+                    height: shape.height,
+                    pixels,
+                    time,
+                    facing: Some(facing),
+                });
+            }
+        }
+        (gst.buffer_unmap)(buffer, &mut map);
     }
 }
 
@@ -448,6 +830,16 @@ mod tests {
             "JPEG keeps up, raw does not"
         );
         assert_eq!(preferred(&[], &large), None);
+    }
+
+    #[test]
+    fn colorimetry_names_the_matrix_and_range() {
+        assert_eq!(colors(Some(b"bt709"), 480), (YuvMatrix::Bt709, false));
+        assert_eq!(colors(Some(b"jpeg"), 1080), (YuvMatrix::Bt601, true));
+        assert_eq!(colors(Some(b"1:4:0:0"), 1080), (YuvMatrix::Bt601, true));
+        assert_eq!(colors(Some(b"2:3:5:1"), 480), (YuvMatrix::Bt709, false));
+        assert_eq!(colors(None, 720), (YuvMatrix::Bt709, false));
+        assert_eq!(colors(None, 480), (YuvMatrix::Bt601, false));
     }
 
     #[test]

@@ -1,7 +1,9 @@
 //! A camera's capture: Camera2 opened at once to show its first picture,
 //! then closed unless it plays; the user's leave asked through the
 //! activity where the app has none, which the APK declares
-//! (`android.permission.CAMERA`).
+//! (`android.permission.CAMERA`). While it plays and a tap listens, each
+//! picture is lent to the taps as the loop takes it, whether a view shows
+//! it or not.
 
 use std::ffi::CStr;
 use std::ptr;
@@ -13,8 +15,11 @@ use viso_media::{
     VideoEvent, VideoInfo,
 };
 
-use super::{Java, Report, call, clear, current_activity, env, java, new_string, take_exception};
+use super::{
+    Java, Report, buffer, call, clear, current_activity, env, java, new_string, take_exception,
+};
 use crate::mode::{self as camera, CameraMode};
+use crate::tap;
 
 /// It could not go on: why.
 const ERROR: jint = 2;
@@ -190,6 +195,8 @@ pub(crate) struct Capture {
     wants_play: bool,
     /// Whether the Java side was asked to capture and not to stop since.
     capturing: bool,
+    /// Where a picture is gathered upright for the taps.
+    gathered: (Vec<u8>, Vec<u8>),
 }
 
 impl Capture {
@@ -235,6 +242,7 @@ impl Capture {
             failed: false,
             wants_play: false,
             capturing: false,
+            gathered: (Vec::new(), Vec::new()),
         };
         capture.start();
         Ok(capture)
@@ -271,6 +279,18 @@ impl Capture {
         if std::mem::take(&mut self.capturing) {
             call(self.java, self.camera, self.java.stop, &[]);
         }
+    }
+
+    /// Takes the newest picture drawn, if one came since, and lends it to
+    /// the taps while the camera plays. Whether one came.
+    fn take(&mut self) -> bool {
+        if !self.images.take(Default::default(), self.turns()) {
+            return false;
+        }
+        if self.wants_play && tap::tapping() {
+            buffer::hand(&self.images, self.facing, &mut self.gathered);
+        }
+        true
     }
 
     /// The quarter turns clockwise that show a picture upright now: the
@@ -311,7 +331,17 @@ impl LiveSource for Capture {
                 _ => {}
             }
         }
-        if self.failed || self.ready || !self.images.take(Default::default(), self.turns()) {
+        if self.failed {
+            return None;
+        }
+        if self.ready {
+            // Pictures no view takes reach the taps still.
+            if self.wants_play && tap::tapping() && self.take() {
+                self.fresh = true;
+            }
+            return None;
+        }
+        if !self.take() {
             return None;
         }
         self.ready = true;
@@ -336,8 +366,7 @@ impl LiveSource for Capture {
         if !self.ready {
             return None;
         }
-        let turns = self.turns();
-        if !std::mem::take(&mut self.fresh) && !self.images.take(Default::default(), turns) {
+        if !std::mem::take(&mut self.fresh) && !self.take() {
             return None;
         }
         self.images.shown()

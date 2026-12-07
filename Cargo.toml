@@ -55,6 +55,7 @@ viso-audio = { version = "0.1.0", path = "viso-audio" }
 # Viso's own crates, from a checkout beside this one; `cargo publish` keeps
 # only the version.
 viso-gpu = { version = "0.1.0", path = "../viso/crates/gpu" }
+viso-handle = { version = "0.1.0", path = "../viso/crates/handle" }
 viso-math = { version = "0.1.0", path = "../viso/crates/math" }
 viso-media = { version = "0.1.0", path = "../viso/crates/media" }
 viso-render = { version = "0.1.0", path = "../viso/crates/render" }

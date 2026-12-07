@@ -19,10 +19,17 @@
 //!
 //! The app's package names why it captures (`[package.permissions] camera`
 //! in `Viso.toml`), which the OS shows when it asks the user.
+//!
+//! A [`tap`] lends the app the pictures on the CPU too, as they are
+//! captured, from the same capture the views show: to send them into a
+//! call, say, while the camera is still shown.
 
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 mod mode;
+#[cfg(any(target_os = "android", test))]
+mod planes;
+mod tap;
 
 #[cfg(target_os = "android")]
 mod android;
@@ -90,7 +97,9 @@ mod imp {
 
 use viso_media::{CameraInfo, CameraProvider, CameraRequest, LiveSource, VideoError};
 
+pub use tap::{Tap, TapFrame, TapPixels, tap};
 pub use viso_common::{PermissionState, Reply, ServiceError, ServiceResult};
+pub use viso_media::{CameraFacing, YuvMatrix};
 
 /// The platform's cameras, as the framework asks for them.
 struct Cameras;

@@ -4,7 +4,7 @@
 //! the first time; a refusal is [`VideoError::Denied`]. The cameras are
 //! listed by `enumerateDevices`, which answers later: a listing answers what
 //! the last one found, and names them only once the user let the page
-//! capture.
+//! capture. The pictures stay in the browser: a tap sees none.
 
 use std::cell::RefCell;
 use std::rc::Rc;

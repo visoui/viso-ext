@@ -8,7 +8,9 @@
 //! request, so the thread never waits on the device and closes at once. The
 //! camera is opened from where it is plugged in each time it plays, and shut
 //! down when it pauses, so the device's light goes out; a picture still on
-//! its way from a reader shut down is dropped.
+//! its way from a reader shut down is dropped. While it plays and a tap
+//! listens, each picture is read back from its texture for the taps, on
+//! that thread.
 
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::JoinHandle;
@@ -24,19 +26,19 @@ use windows::Win32::Devices::Properties::{
 use windows::Win32::Foundation::E_ACCESSDENIED;
 use windows::Win32::Graphics::Direct3D11::{ID3D11DeviceContext, ID3D11Texture2D};
 use windows::Win32::Media::MediaFoundation::{
-    IMF2DBuffer, IMFActivate, IMFAttributes, IMFDXGIBuffer, IMFDXGIDeviceManager, IMFMediaEvent,
-    IMFMediaSource, IMFMediaType, IMFSample, IMFSourceReader, IMFSourceReaderCallback,
-    IMFSourceReaderCallback_Impl, MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME,
+    IMF2DBuffer, IMF2DBuffer2, IMFActivate, IMFAttributes, IMFDXGIBuffer, IMFDXGIDeviceManager,
+    IMFMediaEvent, IMFMediaSource, IMFMediaType, IMFSample, IMFSourceReader,
+    IMFSourceReaderCallback, IMFSourceReaderCallback_Impl, MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME,
     MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID,
     MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
     MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS,
     MF_SOURCE_READER_ASYNC_CALLBACK, MF_SOURCE_READER_D3D_MANAGER,
     MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, MF_SOURCE_READER_FIRST_VIDEO_STREAM,
     MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED, MF_SOURCE_READERF_ENDOFSTREAM,
-    MF_SOURCE_READERF_ERROR, MF_VERSION, MFCreateAttributes, MFCreateDeviceSource,
-    MFCreateMediaType, MFCreateSourceReaderFromMediaSource, MFEnumDeviceSources, MFMediaType_Video,
-    MFSTARTUP_LITE, MFShutdown, MFStartup, MFVideoFormat_ARGB32, MFVideoFormat_MJPG,
-    MFVideoFormat_NV12, MFVideoFormat_YUY2,
+    MF_SOURCE_READERF_ERROR, MF_VERSION, MF2DBuffer_LockFlags_Read, MFCreateAttributes,
+    MFCreateDeviceSource, MFCreateMediaType, MFCreateSourceReaderFromMediaSource,
+    MFEnumDeviceSources, MFMediaType_Video, MFSTARTUP_LITE, MFShutdown, MFStartup,
+    MFVideoFormat_ARGB32, MFVideoFormat_MJPG, MFVideoFormat_NV12, MFVideoFormat_YUY2,
 };
 use windows::Win32::System::Com::{
     COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
@@ -55,6 +57,7 @@ use windows::Security::Authorization::AppCapabilityAccess::{
 use windows::core::HSTRING;
 
 use crate::mode::{self as camera, CameraMode};
+use crate::tap::{self, TapFrame, TapPixels};
 
 /// What the capture asks of its thread, and what the reader posts it.
 enum Ask {
@@ -244,6 +247,8 @@ struct Camera {
     frame_rate: Option<f32>,
     ready: bool,
     wants_play: bool,
+    /// Where bottom-up rows are laid top-down for the taps.
+    flipped: Vec<u8>,
 }
 
 impl Camera {
@@ -275,6 +280,7 @@ impl Camera {
             frame_rate: None,
             ready: false,
             wants_play: false,
+            flipped: Vec::new(),
         };
         Ok((camera, pictures))
     }
@@ -339,6 +345,15 @@ impl Camera {
                 .draw(width, height, Duration::ZERO, |context, target| {
                     copy(context, target, &sample, width, height)
                 });
+            if self.wants_play && tap::tapping() {
+                hand(
+                    &sample,
+                    width,
+                    height,
+                    self.camera.facing,
+                    &mut self.flipped,
+                );
+            }
             if drawn {
                 if !self.ready {
                     self.ready = true;
@@ -593,6 +608,75 @@ fn copy(
         }
         let _ = rows.Unlock2D();
         Some(())
+    }
+}
+
+/// Lends the taps the BGRA rows of `sample`, a `width` × `height` picture
+/// of the reader's: read back from the texture they lie in, or locked
+/// where they were read into; laid top-down in `flipped` where they lie
+/// bottom-up.
+fn hand(sample: &IMFSample, width: u32, height: u32, facing: CameraFacing, flipped: &mut Vec<u8>) {
+    let (row, rows) = (width as usize * 4, height as usize);
+    if row == 0 || rows == 0 {
+        return;
+    }
+    let time = tap::now();
+    // SAFETY: the sample's buffer is the reader's, alive while the sample
+    // is; it is locked for reading around the reads of its rows, which lie
+    // in the `length` bytes from `start`, the top one at `top`, each
+    // `pitch` bytes from the one above.
+    unsafe {
+        let Ok(buffer) = sample.GetBufferByIndex(0) else {
+            return;
+        };
+        let Ok(locked) = buffer.cast::<IMF2DBuffer2>() else {
+            return;
+        };
+        let (mut top, mut pitch) = (std::ptr::null_mut(), 0i32);
+        let (mut start, mut length) = (std::ptr::null_mut(), 0u32);
+        if locked
+            .Lock2DSize(
+                MF2DBuffer_LockFlags_Read,
+                &mut top,
+                &mut pitch,
+                &mut start,
+                &mut length,
+            )
+            .is_err()
+        {
+            return;
+        }
+        let bytes = std::slice::from_raw_parts(start.cast_const(), length as usize);
+        let first = (top as usize).wrapping_sub(start as usize);
+        let pixels = if pitch > 0 {
+            let stride = pitch as usize;
+            tap::rows(bytes, first, stride, rows, row).map(|data| TapPixels::Bgra { data, stride })
+        } else {
+            flipped.clear();
+            let up = pitch.unsigned_abs() as usize;
+            let laid = (0..rows).all(|y| {
+                let line = y
+                    .checked_mul(up)
+                    .and_then(|back| first.checked_sub(back))
+                    .and_then(|at| bytes.get(at..at.checked_add(row)?));
+                line.inspect(|line| flipped.extend_from_slice(line))
+                    .is_some()
+            });
+            laid.then_some(TapPixels::Bgra {
+                data: flipped,
+                stride: row,
+            })
+        };
+        if let Some(pixels) = pixels {
+            tap::hand(&TapFrame {
+                width,
+                height,
+                pixels,
+                time,
+                facing: Some(facing),
+            });
+        }
+        let _ = locked.Unlock2D();
     }
 }
 

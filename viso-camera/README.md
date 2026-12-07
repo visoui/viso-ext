@@ -26,6 +26,19 @@ fn main() {
 The app's package names why it captures (`[package.permissions] camera`
 in `Viso.toml`), which the OS shows when it asks the user.
 
+`tap` lends the app the pictures on the CPU too, as they are captured,
+from the same capture the views show: to send them into a call, say,
+while the camera is still shown. It hands BGRA rows on macOS, iOS and
+Windows, NV12 planes or BGRA rows on Linux, NV12 planes on Android 10 and
+later, and nothing on the web.
+
+```rust
+// Kept while the call lasts; dropped, it hears no more.
+let tap = viso_camera::tap(move |frame| {
+    // `frame.pixels` lent for the call: hand them on, or copy them.
+});
+```
+
 ## Installation
 
 ```toml

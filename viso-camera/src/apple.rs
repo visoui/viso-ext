@@ -2,15 +2,17 @@
 //! into a video data output, which hands each picture to a delegate on a
 //! serial queue as a BGRA pixel buffer backed by an IOSurface, as the movie
 //! player's are, for a GPU to sample where it lies (`Frame::pixel_buffer`). The delegate keeps the
-//! newest for the loop's thread to take. The session starts and stops on
-//! that queue, so the loop never waits on the device.
+//! newest for the loop's thread to take, and lends it to the taps while the
+//! capture plays: its rows locked for reading on that queue, not copied.
+//! The session starts and stops on that queue, so the loop never waits on
+//! the device.
 //!
 //! Access is asked for at opening where the user has not answered yet; until
 //! granted the session is left unconfigured. The app's bundle names why it
 //! captures (`NSCameraUsageDescription`), as the OS requires.
 
-use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use block2::RcBlock;
@@ -26,11 +28,15 @@ use objc2_av_foundation::{
 };
 use objc2_core_foundation::CFRetained;
 use objc2_core_foundation::CFString;
-use objc2_core_media::{CMSampleBuffer, CMTime, CMVideoFormatDescriptionGetDimensions};
+use objc2_core_media::{
+    CMSampleBuffer, CMTime, CMTimeFlags, CMVideoFormatDescriptionGetDimensions,
+};
 use objc2_core_video::{
-    CVPixelBuffer, CVPixelBufferGetHeight, CVPixelBufferGetWidth,
+    CVPixelBuffer, CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow,
+    CVPixelBufferGetHeight, CVPixelBufferGetPixelFormatType, CVPixelBufferGetWidth,
+    CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress,
     kCVPixelBufferIOSurfacePropertiesKey, kCVPixelBufferMetalCompatibilityKey,
-    kCVPixelBufferPixelFormatTypeKey, kCVPixelFormatType_32BGRA,
+    kCVPixelBufferPixelFormatTypeKey, kCVPixelFormatType_32BGRA, kCVReturnSuccess,
 };
 use objc2_foundation::{NSDictionary, NSNumber, NSString};
 use viso_media::{
@@ -40,6 +46,7 @@ use viso_media::{
 use viso_common::{OnceCompleter, PermissionState, Reply, ServiceError, ServiceResult};
 
 use crate::mode::{self as camera, CameraMode};
+use crate::tap::{self, TapFrame, TapPixels};
 
 /// Whether the user let the app capture: not answered yet, or answered.
 const ASKED: u8 = 0;
@@ -55,10 +62,13 @@ struct Held(CFRetained<CVPixelBuffer>);
 unsafe impl Send for Held {}
 
 /// What the delegate shares with the player: the newest picture, and how
-/// many came.
+/// many came; whether the capture plays, which lets the taps see its
+/// pictures, and which way its camera faces.
 #[derive(Default)]
 struct Shared {
     latest: Mutex<(Option<Held>, u64)>,
+    playing: AtomicBool,
+    facing: OnceLock<CameraFacing>,
 }
 
 define_class!(
@@ -86,9 +96,17 @@ define_class!(
             let Some(buffer) = (unsafe { sample.image_buffer() }) else {
                 return;
             };
-            if let Ok(mut latest) = self.ivars().latest.lock() {
+            let shared = self.ivars();
+            let tapped = (shared.playing.load(Ordering::Relaxed) && tap::tapping())
+                .then(|| buffer.clone());
+            if let Ok(mut latest) = shared.latest.lock() {
                 latest.0 = Some(Held(buffer));
                 latest.1 += 1;
+            }
+            if let Some(buffer) = tapped {
+                // SAFETY: as above.
+                let time = unsafe { sample.presentation_time_stamp() };
+                hand(&buffer, time, shared.facing.get().copied());
             }
         }
     }
@@ -251,6 +269,7 @@ impl Capture {
             session.commitConfiguration();
         }
         self.configured = Some(info.facing);
+        let _ = self.shared.facing.set(info.facing);
         self.device = Some(device.clone());
         self.start();
         Ok(())
@@ -340,6 +359,7 @@ impl LiveSource for Capture {
 
     fn play(&mut self) {
         self.wants_play = true;
+        self.shared.playing.store(true, Ordering::Relaxed);
         if self.ready {
             self.start();
         }
@@ -347,6 +367,7 @@ impl LiveSource for Capture {
 
     fn pause(&mut self) {
         self.wants_play = false;
+        self.shared.playing.store(false, Ordering::Relaxed);
         if self.ready {
             self.stop();
         }
@@ -359,12 +380,56 @@ impl LiveSource for Capture {
 
 impl Drop for Capture {
     fn drop(&mut self) {
+        self.shared.playing.store(false, Ordering::Relaxed);
         self.stop();
         // SAFETY: the output lets go of the delegate on the thread that set
         // it; a picture already on its way only reaches the shared slot.
         unsafe {
             self.output.setSampleBufferDelegate_queue(None, None);
         }
+    }
+}
+
+/// Lends the taps the BGRA rows of `buffer`, captured at `time`, locked for
+/// reading while they look.
+fn hand(buffer: &CVPixelBuffer, time: CMTime, facing: Option<CameraFacing>) {
+    if CVPixelBufferGetPixelFormatType(buffer) != kCVPixelFormatType_32BGRA {
+        return;
+    }
+    let (width, height) = (
+        CVPixelBufferGetWidth(buffer),
+        CVPixelBufferGetHeight(buffer),
+    );
+    // On the session's clock, the host's, which only goes forward.
+    let valid = time.flags.contains(CMTimeFlags::Valid) && time.timescale > 0;
+    // SAFETY: a read of a valid time.
+    let time = valid
+        .then(|| unsafe { time.seconds() })
+        .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
+        .unwrap_or_else(tap::now);
+    let lock = CVPixelBufferLockFlags::ReadOnly;
+    // SAFETY: the buffer is locked for reading around the reads of its
+    // rows, and unlocked with the same flags; locked, a buffer that is not
+    // planar holds `height` rows `stride` bytes apart from its base address.
+    unsafe {
+        if CVPixelBufferLockBaseAddress(buffer, lock) != kCVReturnSuccess {
+            return;
+        }
+        let base = CVPixelBufferGetBaseAddress(buffer).cast::<u8>();
+        let stride = CVPixelBufferGetBytesPerRow(buffer);
+        if !base.is_null() && width > 0 && height > 0 {
+            let bytes = std::slice::from_raw_parts(base, stride * height);
+            if let Some(data) = tap::rows(bytes, 0, stride, height, width * 4) {
+                tap::hand(&TapFrame {
+                    width: width as u32,
+                    height: height as u32,
+                    pixels: TapPixels::Bgra { data, stride },
+                    time,
+                    facing,
+                });
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(buffer, lock);
     }
 }
 

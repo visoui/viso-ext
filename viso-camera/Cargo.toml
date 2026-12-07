@@ -23,10 +23,12 @@ viso-media.workspace = true
 viso-common.workspace = true
 
 # Camera2 through JNI by hand; the VM and the framework's context from
-# `viso-android-env`.
+# `viso-android-env`; the hardware buffers the pictures lie in, named by
+# `viso-handle`, mapped for the taps.
 [target.'cfg(target_os = "android")'.dependencies]
 jni-sys = "0.4"
 viso-android-env.workspace = true
+viso-handle.workspace = true
 
 # AVCaptureSession into a video data output: pictures come to a delegate on
 # a serial queue as IOSurface-backed pixel buffers; access is asked for
