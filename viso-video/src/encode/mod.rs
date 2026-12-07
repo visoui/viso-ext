@@ -343,6 +343,13 @@ impl StreamEncoder {
     /// same stream: no keyframe, nothing restarted. How fast the packets
     /// settle at it is the coder's rate control's; one short of bits may
     /// drop pictures (no packet comes for them).
+    ///
+    /// Three of GStreamer's software encoders, on Linux, take it otherwise.
+    /// x265 (HEVC) takes it only in a new stream: the one coding is ended,
+    /// as [`flush`](Self::flush) ends it (waiting for its pictures to be
+    /// coded), and the next picture begins one, at a keyframe. SVT-AV1 and
+    /// rav1e keep the bitrate they began at until a stream begun after a
+    /// flush.
     pub fn set_bitrate(&mut self, bits_per_second: u32) -> Result<(), VideoError> {
         check_bitrate(bits_per_second)?;
         self.inner.set_bitrate(bits_per_second)?;

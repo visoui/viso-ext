@@ -391,15 +391,16 @@ fn grainy(n: u32, w: usize, h: usize) -> (Vec<u8>, Vec<u8>) {
 const GRAIN: u64 = 24;
 
 /// Sixty pictures at each rate in turn, the first the encoder is made at,
-/// pushed at a realtime sender's pace; `None` without an encoder.
-fn coded_at_rates(codec: Codec, rates: &[u32]) -> Option<Vec<Packet>> {
+/// pushed at a realtime sender's pace, coded live or as well as the time
+/// allows; `None` without an encoder.
+fn coded_at_rates(codec: Codec, rates: &[u32], realtime: bool) -> Option<Vec<Packet>> {
     let (w, h) = (640usize, 480usize);
     let pictures: Vec<(Vec<u8>, Vec<u8>)> = (0..16).map(|n| grainy(n, w, h)).collect();
     let config = EncoderConfig::new(w as u32, h as u32, 30.0)
         .codec(codec)
         .bitrate(rates[0])
         .keyframe_interval(1000)
-        .realtime(true);
+        .realtime(realtime);
     let mut stream = open(StreamEncoder::new(config))?;
     let mut packets = Vec::new();
     for (k, &bps) in rates.iter().enumerate() {
@@ -435,19 +436,39 @@ fn bytes_a_picture(packets: &[Packet], k: u32) -> f64 {
     bytes as f64 / 30.0
 }
 
+/// Whether `codec` is coded here by GStreamer's x265, which takes a new
+/// bitrate only in a new stream.
+fn retunes_in_a_new_stream(codec: Codec) -> bool {
+    cfg!(target_os = "linux")
+        && codec == Codec::Hevc
+        && viso_video::support(codec).encode == Some(viso_video::Engine::Software)
+}
+
 #[test]
 fn the_bitrate_set_mid_stream_is_the_one_the_packets_follow() {
     for codec in [Codec::H264, Codec::Hevc] {
-        let Some(packets) = coded_at_rates(codec, &[2_000_000, 300_000, 2_000_000]) else {
+        let Some(packets) = coded_at_rates(codec, &[2_000_000, 300_000, 2_000_000], true) else {
             return;
         };
-        // Nothing restarts: no keyframe but the stream's first.
         let keys: Vec<_> = packets
             .iter()
             .filter(|p| p.keyframe)
             .map(|p| p.pts)
             .collect();
-        assert_eq!(keys, [Duration::ZERO], "{codec:?}");
+        if retunes_in_a_new_stream(codec) {
+            // A new stream at each change, every picture coded once, live
+            // or with pictures held back for a better coding.
+            let changes = [Duration::ZERO, pts(60, 30.0), pts(120, 30.0)];
+            assert_eq!(keys, changes, "{codec:?}");
+            let pushed: Vec<_> = (0..180).map(|i| pts(i, 30.0)).collect();
+            let times = |packets: &[Packet]| packets.iter().map(|p| p.pts).collect::<Vec<_>>();
+            assert_eq!(times(&packets), pushed, "{codec:?}");
+            let held = coded_at_rates(codec, &[2_000_000, 300_000, 2_000_000], false).unwrap();
+            assert_eq!(times(&held), pushed, "{codec:?}");
+        } else {
+            // Nothing restarts: no keyframe but the stream's first.
+            assert_eq!(keys, [Duration::ZERO], "{codec:?}");
+        }
         let (high, low, again) = (
             bytes_a_picture(&packets, 0),
             bytes_a_picture(&packets, 1),
@@ -455,7 +476,7 @@ fn the_bitrate_set_mid_stream_is_the_one_the_packets_follow() {
         );
         // What the encoder codes when made at the low rate: a software
         // encoder's quantizer floor can keep that above the budget.
-        let made_low = coded_at_rates(codec, &[300_000]).unwrap();
+        let made_low = coded_at_rates(codec, &[300_000], true).unwrap();
         let made_low = bytes_a_picture(&made_low, 0);
         let budget = |bps: f64| bps / 8.0 / 30.0;
         eprintln!(

@@ -4,7 +4,8 @@
 //! OpenH264, SVT-AV1, libaom or rav1e — to an `appsink` the packets are
 //! pulled from: an Annex B byte stream whose keyframes the parser leads
 //! with the parameter sets, or AV1 temporal units. The encoder's bitrate is
-//! set on the running element, in the unit it counts in.
+//! set on the running element, in the unit it counts in; x265's takes one
+//! only in a new stream, begun at the next picture.
 //!
 //! The libraries are opened on first use, so a program runs where GStreamer
 //! is not installed and only its encoders fail, as `Unsupported`.
@@ -288,6 +289,55 @@ fn bitrate_value(factory: &str, bps: u32) -> c_uint {
     }
 }
 
+/// Whether SVT-AV1's element would stop its stream at the first picture:
+/// from SVT-AV1 2.3 each ask for a packet of a low-delay stream waits for
+/// one, and the element asks again after each, until none is left, before
+/// it takes the next picture. Judged by the newest library installed (the
+/// one an element built lately links); one that names no version is taken
+/// to stall.
+fn svt_stalls() -> bool {
+    static STALLS: OnceLock<bool> = OnceLock::new();
+    *STALLS.get_or_init(|| {
+        let names = [
+            c"libSvtAv1Enc.so.4",
+            c"libSvtAv1Enc.so.3",
+            c"libSvtAv1Enc.so.2",
+            c"libSvtAv1Enc.so.1",
+        ];
+        let Some(lib) = names.into_iter().find_map(Library::open) else {
+            return true;
+        };
+        // SAFETY: `svt_av1_get_version` takes nothing and returns a static
+        // C string, or null.
+        let text = unsafe {
+            let Some(version) =
+                lib.get::<unsafe extern "C" fn() -> *const c_char>(c"svt_av1_get_version")
+            else {
+                return true;
+            };
+            let text = version();
+            if text.is_null() {
+                return true;
+            }
+            CStr::from_ptr(text).to_string_lossy().into_owned()
+        };
+        svt_version_stalls(&text)
+    })
+}
+
+/// Whether SVT-AV1 of the version `text` names (`v2.3.0`, `2.1.2-dirty`)
+/// waits for each low-delay packet asked for; one unread is taken to.
+fn svt_version_stalls(text: &str) -> bool {
+    let mut numbers = text
+        .trim_start_matches('v')
+        .split(|c: char| !c.is_ascii_digit())
+        .map(|n| n.parse::<u32>().ok());
+    match (numbers.next().flatten(), numbers.next().flatten()) {
+        (Some(major), Some(minor)) => (major, minor) >= (2, 3),
+        _ => true,
+    }
+}
+
 /// The properties `factory`'s bitrate is set through: SVT-AV1 codes at a
 /// constant rate where its target and its ceiling agree.
 fn bitrate_names(factory: &str) -> &'static [&'static CStr] {
@@ -401,7 +451,7 @@ fn candidates(config: &EncoderConfig) -> Vec<(&'static str, String)> {
             } else {
                 (6, "")
             };
-            vec![
+            let mut list = vec![
                 va("vaav1enc"),
                 va("vaav1lpenc"),
                 (
@@ -437,7 +487,11 @@ fn candidates(config: &EncoderConfig) -> Vec<(&'static str, String)> {
                         rate("rav1enc")
                     ),
                 ),
-            ]
+            ];
+            if svt_stalls() {
+                list.retain(|(factory, _)| *factory != "svtav1enc");
+            }
+            list
         }
         Codec::Hevc => vec![
             (
@@ -787,12 +841,20 @@ impl Encoder {
     /// Sets the running encoder's bitrate; a stream begun later opens at
     /// it.
     pub fn set_bitrate(&mut self, bits_per_second: u32) -> Result<(), VideoError> {
-        self.config.bitrate = bits_per_second;
+        let was = std::mem::replace(&mut self.config.bitrate, bits_per_second);
         let Some(pipe) = &self.pipe else {
             return Ok(());
         };
         let g = self.gst;
-        if pipe.factory.starts_with("v4l2") {
+        if pipe.factory == "x265enc" {
+            // x265's element takes a bitrate by making its coder over,
+            // dropping the pictures the coder holds; the stream is ended
+            // instead, its pictures coded, and the next begins at the rate.
+            let value = |bps| bitrate_value(pipe.factory, bps);
+            if value(was) != value(bits_per_second) {
+                return self.flush();
+            }
+        } else if pipe.factory.starts_with("v4l2") {
             // V4L2 encoders take their controls as a structure, applied to
             // the open device when set.
             let controls =
@@ -1133,6 +1195,15 @@ mod tests {
         assert_eq!(engine("nvav1enc"), Engine::Hardware);
         assert_eq!(engine("svtav1enc"), Engine::Software);
         assert_eq!(bitrate_names("svtav1enc").len(), 2);
+    }
+
+    #[test]
+    fn svt_av1_from_2_3_stalls_the_element() {
+        assert!(!svt_version_stalls("v1.4.1"));
+        assert!(!svt_version_stalls("2.2.1-dirty"));
+        assert!(svt_version_stalls("v2.3.0"));
+        assert!(svt_version_stalls("v3.1.0-12-gabcdef"));
+        assert!(svt_version_stalls("unknown"));
     }
 
     #[test]
