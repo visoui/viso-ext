@@ -79,7 +79,9 @@
 //!   ringing. The app asks the user's leave to notify with
 //!   `viso-local-notification`'s `request_permission`.
 //! - A process with no system call integration (a test's, a bare
-//!   executable) gets what it asks done at once and told back.
+//!   executable, an app on the iOS simulator, whose CallKit ends every
+//!   call at once) gets what it asks done at once and told back, and the
+//!   app shows its calls itself.
 //!
 //! The crate declares what it needs itself: the VoIP and audio background
 //! modes and the push entitlement on iOS, the Telecom permissions and

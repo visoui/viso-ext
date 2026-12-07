@@ -65,6 +65,9 @@ for tests.
   notification only rings it, and is withdrawn once the call stops ringing.
   Ask the user's leave to notify with `viso-local-notification`'s
   `request_permission`.
+- **The iOS simulator** has no screen to host a call, and its CallKit ends
+  every call at once: there the app shows its calls itself, its requests
+  done at once and told back.
 
 The crate declares what it needs itself: the VoIP and audio background
 modes and the push entitlement on iOS, the Telecom permissions and services

@@ -9,9 +9,11 @@
 //! asked by the app through the controller, comes back as one of the
 //! provider's actions, which the crate fulfills and delivers.
 //!
-//! A process that is no app bundle, a test's, gets no calls from CallKit:
-//! its calls are the app's own to show, as where the system has no call
-//! integration.
+//! A process that is no app bundle, a test's, gets no calls from CallKit,
+//! and neither does an app on the simulator, where the system has no
+//! screen to host a call and ends each the moment it is reported or
+//! placed: their calls are the app's own to show, as where the system has
+//! no call integration.
 //!
 //! The audio session is handed to CallKit while calls are under way: the
 //! session is set up for a call before one is reported or placed, CallKit
@@ -130,14 +132,14 @@ fn settle(book: &Book) {
 pub(crate) enum System {
     /// CallKit's.
     Kit,
-    /// The app's own screen, for a process that is no app bundle, whose
-    /// calls CallKit does not take: a test's.
+    /// The app's own screen, for a process whose calls CallKit does not
+    /// take: one that is no app bundle (a test's), or on the simulator.
     Local(local::System),
 }
 
 impl System {
     pub(crate) fn new(config: &Config) -> System {
-        if NSBundle::mainBundle().bundleIdentifier().is_none() {
+        if cfg!(target_abi = "sim") || NSBundle::mainBundle().bundleIdentifier().is_none() {
             return System::Local(local::System::new(config));
         }
         let config = config.clone();
