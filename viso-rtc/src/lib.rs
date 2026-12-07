@@ -30,6 +30,7 @@
 //! Windows, and pure Rust elsewhere.
 
 mod channel;
+mod config;
 mod error;
 mod peer;
 
@@ -44,5 +45,21 @@ mod unsupported;
 use unsupported as backend;
 
 pub use channel::{DataChannel, Delivery, Message};
+pub use config::{Config, IcePolicy, IceServer};
 pub use error::{Error, Result};
-pub use peer::{Config, Event, Peer, State};
+pub use peer::{Event, Peer, State};
+
+/// What the crate's tests change in it.
+#[doc(hidden)]
+pub mod testing {
+    use std::net::IpAddr;
+
+    /// Has the calls bind on `ips` in place of the device's addresses, or
+    /// on its own again where `None`, as though its networks changed.
+    pub fn set_interfaces(ips: Option<Vec<IpAddr>>) {
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        super::native::set_interfaces(ips);
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        let _ = ips;
+    }
+}

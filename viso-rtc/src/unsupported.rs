@@ -28,6 +28,10 @@ impl Peer {
         match *self {}
     }
 
+    pub(crate) fn restart_ice(&self) -> Result<()> {
+        match *self {}
+    }
+
     pub(crate) fn open_channel(&self, _label: &str, _delivery: Delivery) -> Result<Channel> {
         match *self {}
     }

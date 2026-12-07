@@ -45,6 +45,31 @@ Sending waits for the channel to open and, while more than the call
 holds is unsent, for room; a message takes up to 256 KiB, as browsers
 do.
 
+Across the internet a call needs servers: STUN to learn the address
+its network shows the world, TURN to relay through where no other side
+can reach it, over UDP or TCP.
+
+```rust
+use viso_rtc::{Config, IcePolicy, IceServer, Peer};
+
+let peer = Peer::new(
+    Config::new()
+        .ice_server(IceServer::new("stun:stun.example.com"))
+        .ice_server(
+            IceServer::new("turn:turn.example.com")
+                .url("turn:turn.example.com?transport=tcp")
+                .credentials("user", "secret"),
+        ),
+)?;
+```
+
+`IcePolicy::Relay` relays everything, so the other side learns no
+address of the device's. A call that hears nothing from the other side
+for five seconds is `Disconnected`, and `Failed` once `Config::timeout`
+passes; the side that offered first asks for an offer restarting ICE
+(`Event::NegotiationNeeded`) as the path is lost or the device's
+networks change, and the call finds its path again.
+
 The call is the crate's own WebRTC stack ([str0m]) on a network thread
 of the crate's own: the futures need no async runtime and wake on
 whatever polls them. Its crypto is the system's on Apple platforms and

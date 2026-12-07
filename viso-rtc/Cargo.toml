@@ -18,6 +18,7 @@ categories.workspace = true
 if-addrs.workspace = true
 log.workspace = true
 mio = { workspace = true, features = ["os-poll", "net"] }
+turn-client-proto.workspace = true
 
 [target.'cfg(target_vendor = "apple")'.dependencies]
 str0m = { workspace = true, features = ["apple-crypto"] }
@@ -50,3 +51,9 @@ hmac.workspace = true
 p256 = { workspace = true, features = ["ecdsa", "pkcs8", "alloc"] }
 sha1.workspace = true
 sha2.workspace = true
+
+# A TURN server to relay the tests' calls through.
+[target.'cfg(not(all(target_arch = "wasm32", target_os = "unknown")))'.dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "time"] }
+turn.workspace = true
+webrtc-util = { workspace = true, features = ["conn", "vnet"] }

@@ -1,12 +1,26 @@
 //! The addresses a call's host candidates are bound on.
 
 use std::net::{IpAddr, Ipv4Addr};
+use std::sync::Mutex;
 
 use if_addrs::IfOperStatus;
+
+/// Addresses that stand for the device's own, for a test to change its
+/// networks.
+static FORCED: Mutex<Option<Vec<IpAddr>>> = Mutex::new(None);
+
+/// Has [`interfaces`] answer `ips` in place of the device's own, or its own
+/// again where `None`.
+pub(super) fn force(ips: Option<Vec<IpAddr>>) {
+    *FORCED.lock().unwrap_or_else(|e| e.into_inner()) = ips;
+}
 
 /// An IPv4 and an IPv6 address of each interface that is up, link-local
 /// ones aside; the loopback alone where there is no other.
 pub(super) fn interfaces() -> Vec<IpAddr> {
+    if let Some(forced) = &*FORCED.lock().unwrap_or_else(|e| e.into_inner()) {
+        return forced.clone();
+    }
     let mut picked: Vec<(String, IpAddr)> = Vec::new();
     for interface in if_addrs::get_if_addrs().unwrap_or_default() {
         let ip = interface.ip();

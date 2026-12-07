@@ -3,31 +3,44 @@
 //! lock, do what they do, and have the stack send what it then asks for,
 //! so a description is there at once and a message goes out as it is sent.
 
+mod candidates;
 #[cfg(any(test, not(any(target_vendor = "apple", windows))))]
 mod crypto;
 mod gather;
 mod net;
+mod relay;
+mod servers;
+mod stun;
 
 use std::collections::{HashMap, VecDeque};
-use std::net::SocketAddr;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
 use str0m::change::{SdpAnswer, SdpOffer, SdpPendingOffer};
 use str0m::channel::{ChannelConfig, ChannelId, Reliability};
-use str0m::net::{Protocol, Receive, Transmit};
 use str0m::{Candidate, Event as RtcEvent, IceConnectionState, Input, Output, Rtc};
 
-use crate::{Config, DataChannel, Delivery, Error, Event, Message, Result, State};
-
-/// How long a call may look for a path, or be without the one it had,
-/// before it failed.
-const LOST: Duration = Duration::from_secs(30);
+use crate::{Config, DataChannel, Delivery, Error, Event, IcePolicy, Message, Result, State};
+use candidates::Binding;
+use relay::Relay;
+use servers::Server;
 
 /// How long a closed call keeps trying to tell the other side, where the
 /// stack cannot close it yet.
 const CLOSING: Duration = Duration::from_secs(2);
+
+/// How often a path is checked once found, at the most.
+const CONSENT: Duration = Duration::from_secs(1);
+
+/// How many checks in a row go unanswered before a path is lost.
+const CONSENT_TRIES: usize = 6;
+
+/// How long a connected call may hear nothing from the other side before
+/// it is taken as disconnected: the stack, taking a path as alive while
+/// the other side was checking it lately, is slower to tell.
+const SILENCE: Duration = Duration::from_secs(5);
 
 /// How much the channels of a call hold unsent, together: room for a
 /// message of the longest a channel takes, several times over.
@@ -42,11 +55,39 @@ pub(crate) struct Shared {
 struct Socket {
     addr: SocketAddr,
     udp: Arc<mio::net::UdpSocket>,
+    token: mio::Token,
 }
 
 struct Inner {
+    /// The call itself, for the connections it makes to be read.
+    me: Weak<Shared>,
     rtc: Rtc,
     sockets: Vec<Socket>,
+    /// The candidates of this side's the stack took, to be let go of with
+    /// the interface they are on.
+    locals: Vec<Candidate>,
+    /// The ICE servers, each with its addresses once they are known.
+    servers: Vec<(Server, Vec<SocketAddr>)>,
+    /// Whether the servers' names are still being resolved.
+    resolving: bool,
+    policy: IcePolicy,
+    /// How long the call may be without a path before it failed.
+    patience: Duration,
+    /// The Binding requests out to STUN servers.
+    bindings: Vec<Binding>,
+    relays: Vec<Relay>,
+    /// Whether this round of gathering is over and its end told.
+    gathered: bool,
+    /// An ICE restart, for the next offer to carry.
+    restart: bool,
+    /// Whether this side made the first offer: it restarts ICE as the
+    /// network changes.
+    offerer: bool,
+    /// Where a message to a relay's server is written.
+    scratch: Vec<u8>,
+    /// The other side's addresses so far, for the relays to take what
+    /// comes from them.
+    remotes: Vec<IpAddr>,
     /// When the stack next wants its timeout.
     timeout: Instant,
     state: State,
@@ -58,6 +99,13 @@ struct Inner {
     closing: Option<Instant>,
     /// Whether the call was secured: a path found, DTLS through.
     secured: bool,
+    /// Whether the stack has a path.
+    ice_up: bool,
+    /// When the other side was last heard from.
+    heard: Instant,
+    /// Whether the call is disconnected for hearing nothing, the stack
+    /// still having a path.
+    silent: bool,
     events: VecDeque<Told>,
     /// The candidates found before this side made a description, told once
     /// it made one: the other side takes none before it has a description.
@@ -184,16 +232,11 @@ impl Shared {
 
     /// A datagram came from `from` on the socket bound at `local`.
     fn receive(&self, from: SocketAddr, local: SocketAddr, bytes: &[u8]) {
-        let Ok(receive) = Receive::new(Protocol::Udp, from, local, bytes) else {
-            return;
-        };
         let wake = {
             let mut inner = self.lock();
             if inner.rtc.is_alive() {
                 let now = Instant::now();
-                if let Err(error) = inner.rtc.handle_input(Input::Receive(now, receive)) {
-                    log::debug!("viso-rtc: a datagram from {from} was refused: {error}");
-                }
+                inner.receive(from, local, bytes, now);
                 inner.drive();
                 inner.retry_writers();
                 inner.shut(now);
@@ -216,28 +259,27 @@ impl Shared {
                 inner.retry_writers();
             }
             inner.shut(now);
+            let servers = inner.run_servers(now);
+            inner.drive();
+            let silence = inner.listen(now);
             if inner.lost_at.is_some_and(|at| at <= now) {
                 inner.set_state(State::Failed);
             }
             let next = if inner.rtc.is_alive() {
-                let next = [inner.lost_at, inner.closing]
+                let next = [inner.lost_at, inner.closing, servers, silence]
                     .into_iter()
                     .flatten()
                     .fold(inner.timeout, Instant::min);
                 Some(next)
             } else {
                 inner.finish();
-                inner.sockets.clear();
+                inner.let_go(now);
                 None
             };
             (next, std::mem::take(&mut inner.wake))
         };
         wake_all(wake);
         next
-    }
-
-    fn is_done(&self) -> bool {
-        !self.lock().rtc.is_alive()
     }
 }
 
@@ -265,14 +307,6 @@ impl Inner {
         }
     }
 
-    fn transmit(&self, transmit: &Transmit) {
-        let Some(socket) = self.sockets.iter().find(|s| s.addr == transmit.source) else {
-            return;
-        };
-        // A datagram the socket has no room for is lost, as on the path.
-        let _ = socket.udp.send_to(&transmit.contents, transmit.destination);
-    }
-
     fn event(&mut self, event: RtcEvent) {
         // A call the app closed tells it nothing more.
         if self.state == State::Closed {
@@ -280,18 +314,22 @@ impl Inner {
         }
         match event {
             RtcEvent::IceConnectionStateChange(ice) => match ice {
-                IceConnectionState::Checking => self.begin(),
                 IceConnectionState::Connected | IceConnectionState::Completed => {
+                    self.ice_up = true;
+                    self.silent = false;
                     if self.secured {
                         self.set_state(State::Connected);
                     }
                 }
                 IceConnectionState::Disconnected => {
+                    self.ice_up = false;
                     if self.state == State::Connected {
                         self.set_state(State::Disconnected);
                     }
                 }
-                IceConnectionState::New => {}
+                // A call is looking for a path once a description was
+                // exchanged, not as the stack starts checking.
+                IceConnectionState::New | IceConnectionState::Checking => self.ice_up = false,
             },
             RtcEvent::Connected => {
                 self.secured = true;
@@ -384,10 +422,15 @@ impl Inner {
         }
         self.state = state;
         self.lost_at = match state {
-            State::Connecting | State::Disconnected => Some(Instant::now() + LOST),
+            State::Connecting | State::Disconnected => Some(Instant::now() + self.patience),
             _ => None,
         };
         self.tell(Told::State(state));
+        // The side that offered looks for another path, the other side
+        // answering it.
+        if state == State::Disconnected && self.offerer {
+            self.ask_restart();
+        }
         if state == State::Closed {
             for chan in self.channels.values_mut() {
                 chan.end(&mut self.wake);
@@ -413,6 +456,32 @@ impl Inner {
                 self.rtc.disconnect();
             }
             Err(_) => {}
+        }
+    }
+
+    /// Takes a connected call that heard nothing from the other side for
+    /// [`SILENCE`] as disconnected; answers when that is next due.
+    fn listen(&mut self, now: Instant) -> Option<Instant> {
+        if self.state != State::Connected {
+            return None;
+        }
+        let due = self.heard + SILENCE;
+        if now < due {
+            return Some(due);
+        }
+        log::debug!("viso-rtc: nothing heard from the other side for {SILENCE:?}");
+        self.silent = true;
+        self.set_state(State::Disconnected);
+        None
+    }
+
+    /// The other side was heard from: a call disconnected for hearing
+    /// nothing is connected again, where the stack kept its path.
+    fn heard(&mut self, now: Instant) {
+        self.heard = now;
+        if self.silent && self.ice_up && self.state == State::Disconnected {
+            self.silent = false;
+            self.set_state(State::Connected);
         }
     }
 
@@ -478,62 +547,86 @@ impl Inner {
     }
 }
 
+/// Has the calls bind on `ips` in place of the device's addresses.
+pub(crate) fn set_interfaces(ips: Option<Vec<std::net::IpAddr>>) {
+    gather::force(ips);
+    net::rescan();
+}
+
 /// The app's side of a call; dropping it closes the call.
 pub(crate) struct Peer {
     shared: Arc<Shared>,
 }
 
 impl Peer {
-    pub(crate) fn new(_config: Config) -> Result<Peer> {
+    pub(crate) fn new(config: Config) -> Result<Peer> {
         let now = Instant::now();
+        let servers = servers::parse(&config.servers)?;
         let net = net::net()?;
-        let builder = Rtc::builder().set_sctp_max_buffered_amount(BUFFERED);
+        let mut builder = Rtc::builder().set_sctp_max_buffered_amount(BUFFERED);
+        // The path is checked each second, and taken as lost some five
+        // seconds after it last answered, as browsers do.
+        builder.set_max_stun_rto(CONSENT);
+        builder.set_max_stun_retransmits(CONSENT_TRIES);
         #[cfg(not(any(target_vendor = "apple", windows)))]
         let builder = builder.set_crypto_provider(crypto::provider());
-        let mut rtc = builder.build(now);
+        let rtc = builder.build(now);
         let mut bound = Vec::new();
-        let mut held = Vec::new();
         let mut failed = None;
         for ip in gather::interfaces() {
-            let socket = match net.bind(ip) {
-                Ok(socket) => socket,
-                Err(error) => {
-                    failed = Some(format!("{ip}: {error}"));
-                    continue;
-                }
-            };
-            let Ok(candidate) = Candidate::host(socket.addr, "udp") else {
-                continue;
-            };
-            if let Some(candidate) = rtc.add_local_candidate(candidate) {
-                held.push(Told::Candidate(candidate.to_sdp_string()));
+            match net.bind(ip) {
+                Ok(socket) => bound.push(socket),
+                Err(error) => failed = Some(format!("{ip}: {error}")),
             }
-            bound.push(socket);
         }
         if bound.is_empty() {
             return Err(Error::Network(
                 failed.unwrap_or_else(|| "no interface to bind".into()),
             ));
         }
-        held.push(Told::CandidatesDone);
+        // Servers named by address are known at once; names wait for the
+        // resolver, off the app's thread and the network thread alike.
+        let literal = servers.iter().all(Server::is_literal);
+        let known = if literal {
+            servers.iter().map(|s| (s.clone(), s.resolve())).collect()
+        } else {
+            servers.iter().map(|s| (s.clone(), Vec::new())).collect()
+        };
         let sockets = bound
             .iter()
             .map(|b| Socket {
                 addr: b.addr,
                 udp: b.socket.clone(),
+                token: b.token,
             })
             .collect();
-        let shared = Arc::new(Shared {
+        let shared = Arc::new_cyclic(|me| Shared {
             inner: Mutex::new(Inner {
+                me: me.clone(),
                 rtc,
                 sockets,
+                locals: Vec::new(),
+                servers: known,
+                resolving: !literal,
+                policy: config.policy,
+                patience: config.timeout,
+                bindings: Vec::new(),
+                relays: Vec::new(),
+                gathered: false,
+                restart: false,
+                offerer: false,
+                scratch: vec![0; relay::MESSAGE],
+                remotes: Vec::new(),
                 timeout: now,
                 state: State::New,
                 lost_at: None,
                 closing: None,
                 secured: false,
+                ice_up: false,
+                heard: now,
+                silent: false,
                 events: VecDeque::new(),
-                held: Some(held),
+                held: Some(Vec::new()),
                 reader: None,
                 wake: Vec::new(),
                 offered: None,
@@ -544,7 +637,29 @@ impl Peer {
                 next_key: 0,
             }),
         });
+        {
+            let mut inner = shared.lock();
+            // The servers are asked once the network thread reads the
+            // sockets, for their answers to be taken.
+            for at in 0..inner.sockets.len() {
+                inner.gather_on(at, now);
+            }
+            inner.settle();
+            inner.drive();
+        }
         net.add(&shared, &bound);
+        if !literal {
+            let resolving = shared.clone();
+            let spawned = std::thread::Builder::new()
+                .name("viso-rtc-resolve".into())
+                .spawn(move || {
+                    let found = servers.iter().map(|s| (s.clone(), s.resolve())).collect();
+                    resolving.act(|inner| inner.resolved(found, Instant::now()));
+                });
+            if spawned.is_err() {
+                shared.act(|inner| inner.resolved(Vec::new(), Instant::now()));
+            }
+        }
         Ok(Peer { shared })
     }
 
@@ -552,9 +667,16 @@ impl Peer {
         self.shared.act(|inner| {
             inner.open()?;
             let Inner {
-                rtc, channels, ids, ..
+                rtc,
+                channels,
+                ids,
+                restart,
+                ..
             } = &mut *inner;
             let mut api = rtc.sdp_api();
+            if *restart {
+                api.ice_restart(true);
+            }
             for (key, chan) in channels.iter_mut() {
                 if chan.closed || (chan.id.is_some() && !chan.offered) {
                     continue;
@@ -570,6 +692,10 @@ impl Peer {
             match api.apply() {
                 Some((offer, pending)) => {
                     inner.offered = Some(pending);
+                    inner.restart = false;
+                    if !inner.negotiated {
+                        inner.offerer = true;
+                    }
                     inner.described();
                     Ok(offer.to_sdp_string())
                 }
@@ -594,8 +720,14 @@ impl Peer {
                 .sdp_api()
                 .accept_offer(parsed)
                 .map_err(|e| Error::Description(e.to_string()))?;
+            if !inner.negotiated {
+                inner.offerer = false;
+            }
+            // An offer restarting ICE is answered with a restart.
+            inner.restart = false;
             inner.negotiated = true;
             inner.carries |= carries_channels(offer);
+            inner.remotes_in(offer, Instant::now());
             inner.open_waiting();
             inner.begin();
             inner.described();
@@ -620,6 +752,7 @@ impl Peer {
             }
             inner.negotiated = true;
             inner.carries |= carries_channels(answer);
+            inner.remotes_in(answer, Instant::now());
             inner.open_waiting();
             inner.begin();
             Ok(())
@@ -635,15 +768,25 @@ impl Peer {
         // An address other than an IP, a browser's `.local` name, is not
         // one this side can reach.
         let address = line.split_whitespace().nth(4);
-        if address.is_some_and(|a| a.parse::<std::net::IpAddr>().is_err()) {
+        if address.is_some_and(|a| a.parse::<IpAddr>().is_err()) {
             log::debug!("viso-rtc: passed over the candidate {line}");
             return Ok(());
         }
         let parsed =
             Candidate::from_sdp_string(line).map_err(|e| Error::Candidate(e.to_string()))?;
+        let ip = parsed.addr().ip();
         self.shared.act(|inner| {
             inner.open()?;
             inner.rtc.add_remote_candidate(parsed);
+            inner.remote_at(ip, Instant::now());
+            Ok(())
+        })
+    }
+
+    pub(crate) fn restart_ice(&self) -> Result<()> {
+        self.shared.act(|inner| {
+            inner.open()?;
+            inner.ask_restart();
             Ok(())
         })
     }

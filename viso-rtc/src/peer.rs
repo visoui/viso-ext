@@ -3,20 +3,7 @@
 use std::future::poll_fn;
 use std::sync::Arc;
 
-use crate::{DataChannel, Delivery, Result, backend};
-
-/// How a call is set up. The default calls over the networks the device
-/// is on.
-#[derive(Debug, Clone, Default)]
-#[non_exhaustive]
-pub struct Config {}
-
-impl Config {
-    /// The default setup.
-    pub fn new() -> Config {
-        Config::default()
-    }
-}
+use crate::{Config, DataChannel, Delivery, Result, backend};
 
 /// Where a call is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,7 +17,8 @@ pub enum State {
     Connected,
     /// The path went quiet; it may come back.
     Disconnected,
-    /// No path was found, or the one there was stayed lost.
+    /// No path was found, or the one there was stayed lost; an ICE
+    /// restart may still find one.
     Failed,
     /// Closed by either side. Nothing comes after it.
     Closed,
@@ -47,14 +35,17 @@ pub enum Event {
     /// after a candidate was found carries it as well, and the other side
     /// taking it twice is harmless.
     Candidate(String),
-    /// This side found every candidate it will.
+    /// This side found every candidate it will: its servers answered or
+    /// were given up on. It comes again after the device's networks
+    /// changed, once the candidates on the new ones are found.
     CandidatesDone,
     /// The call moved to `State`.
     State(State),
     /// The other side opened a data channel.
     Channel(DataChannel),
     /// What the call carries changed so that the other side must hear of
-    /// it: make an offer with [`create_offer`](Peer::create_offer).
+    /// it, or the call is to look for a path anew: make an offer with
+    /// [`create_offer`](Peer::create_offer).
     NegotiationNeeded,
 }
 
@@ -129,6 +120,14 @@ impl Peer {
     /// was taken. One task takes them.
     pub async fn next_event(&self) -> Option<Event> {
         poll_fn(|cx| self.peer.poll_event(cx)).await
+    }
+
+    /// Asks for an offer that restarts ICE, the call looking for a path
+    /// anew: [`Event::NegotiationNeeded`] says to make it. The side that
+    /// made the first offer asks for one by itself where the call lost its
+    /// path, or the device's networks changed.
+    pub fn restart_ice(&self) -> Result<()> {
+        self.peer.restart_ice()
     }
 
     /// Where the call is now.

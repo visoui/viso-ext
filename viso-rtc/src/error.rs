@@ -28,6 +28,9 @@ pub enum Error {
     },
     /// No network to call over: no interface, or none it could bind.
     Network(String),
+    /// An ICE server's URL did not parse, or names what the crate does not
+    /// carry.
+    Server(String),
     /// The WebRTC stack failed.
     Rtc(String),
     /// Calls are not there on this target.
@@ -50,6 +53,7 @@ impl fmt::Display for Error {
                 )
             }
             Error::Network(why) => write!(f, "no network to call over: {why}"),
+            Error::Server(why) => write!(f, "the ICE server failed: {why}"),
             Error::Rtc(why) => write!(f, "WebRTC failed: {why}"),
             Error::Unsupported => f.write_str("calls are not there on this target"),
         }
