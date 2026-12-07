@@ -39,7 +39,7 @@ impl Config {
 
     /// The sound a call rings with: a file in the app's bundle (iOS) or
     /// its raw resources (Android), by name; the system's ringtone unless
-    /// set.
+    /// set, or where the app carries no such file.
     pub fn ringtone(mut self, file: impl Into<String>) -> Config {
         self.ringtone = Some(file.into());
         self

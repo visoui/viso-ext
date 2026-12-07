@@ -140,7 +140,9 @@ impl Ledger {
         };
         let fits = match ask {
             Ask::Answer => call.state == CallState::Ringing,
-            Ask::HangUp | Ask::Mute | Ask::Hold => true,
+            Ask::HangUp | Ask::Mute => true,
+            // A call is held once it is answered or reached.
+            Ask::Hold => matches!(call.state, CallState::Connecting | CallState::Connected),
             Ask::Connecting => !call.incoming && call.state == CallState::Dialing,
             Ask::Connected => matches!(
                 call.state,
@@ -249,6 +251,15 @@ impl State {
                     CallEvent::Ended(id)
                 })
             }
+            CallEvent::Missed(id) => {
+                let at = self.calls.iter().position(|c| c.id == id)?;
+                let call = self.calls.remove(at);
+                Some(if call.state == CallState::Ringing {
+                    CallEvent::Missed(id)
+                } else {
+                    CallEvent::Ended(id)
+                })
+            }
             CallEvent::Started(id) => {
                 self.find(&id).filter(|c| !c.incoming)?;
                 Some(CallEvent::Started(id))
@@ -347,6 +358,7 @@ mod tests {
         let id = ringing(&ledger);
         assert!(ledger.check(&id, Ask::Answer).is_ok());
         assert!(ledger.check(&id, Ask::Connecting).is_err());
+        assert!(ledger.check(&id, Ask::Hold).is_err());
         ledger.deliver(CallEvent::Answered(id.clone()));
         ledger.deliver(CallEvent::Answered(id.clone()));
         assert_eq!(events.try_next(), Some(CallEvent::Answered(id.clone())));
@@ -371,6 +383,18 @@ mod tests {
         let id = ringing(&ledger);
         ledger.deliver(CallEvent::Ended(id.clone()));
         assert_eq!(events.try_next(), Some(CallEvent::Declined(id)));
+    }
+
+    #[test]
+    fn a_call_that_rang_out_is_missed() {
+        let ledger = Ledger::default();
+        let mut events = ledger.stream();
+        let id = ringing(&ledger);
+        ledger.deliver(CallEvent::Missed(id.clone()));
+        ledger.deliver(CallEvent::Missed(id.clone()));
+        assert_eq!(events.try_next(), Some(CallEvent::Missed(id)));
+        assert_eq!(events.try_next(), None);
+        assert!(ledger.calls().is_empty());
     }
 
     #[test]

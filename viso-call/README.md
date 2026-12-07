@@ -44,6 +44,39 @@ The push carries the call under `viso_call` (`id`, `handle`, `kind`,
 `Calls::mock` carries out the app's requests at once and plays the user,
 for tests.
 
+## Platforms
+
+| Platform | Rings with | Pushes |
+|---|---|---|
+| iOS | CallKit: the system's call screen, on the lock screen too, and Recents | PushKit VoIP pushes |
+| Android | Telecom (self-managed calls), a full-screen call notification with Answer and Decline | FCM data messages, through `viso-push` |
+| macOS, Linux | an urgent notification with Answer and Decline, through `viso-local-notification` | the app's |
+| Windows, web | an urgent notification; the app rings the call on its own screen | the app's |
+
+- **iOS**: CallKit activates the audio session as a call's sound may start;
+  `viso-audio`'s streams wait for `CallEvent::AudioStarted`. A call back
+  from Recents or a contact comes as `CallEvent::Dial`. A VoIP push is
+  reported to CallKit as it comes, before the app is up, as iOS requires.
+- **Android**: a foreground service keeps the app, its microphone and
+  camera going while a call is under way; answering opens the app over the
+  lock screen. A pushed call rings a minute at most while the app is not up
+  to end it, then is `CallEvent::Missed`.
+- **macOS, Windows, Linux, web**: the app shows the call itself; the
+  notification only rings it, and is withdrawn once the call stops ringing.
+  Ask the user's leave to notify with `viso-local-notification`'s
+  `request_permission`.
+
+The crate declares what it needs itself: the VoIP and audio background
+modes and the push entitlement on iOS, the Telecom permissions and services
+on Android. The app names `microphone` (and `camera`, for video calls)
+under `[package.permissions]` in `Viso.toml`:
+
+```toml
+[package.permissions]
+microphone = "Talks to the people you call"
+camera = "Shows you in video calls"
+```
+
 ## Installation
 
 ```toml

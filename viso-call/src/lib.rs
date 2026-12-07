@@ -12,15 +12,15 @@
 //! let id = CallId::new();
 //! let call = IncomingCall::new(id.clone(), Handle::generic("ada")).name("Ada");
 //! calls.report_incoming(call).await.unwrap();
-//! while let Some(event) = Some(events.next().await) {
-//!     match event {
+//! loop {
+//!     match events.next().await {
 //!         // Answered on the system's screen: connect, then say so.
 //!         CallEvent::Answered(id) => {
 //!             let _ = calls.connected(&id);
 //!         }
 //!         // The call's sound may start, or is over.
 //!         CallEvent::AudioStarted | CallEvent::AudioStopped => {}
-//!         CallEvent::Declined(_) | CallEvent::Ended(_) => break,
+//!         CallEvent::Declined(_) | CallEvent::Missed(_) | CallEvent::Ended(_) => break,
 //!         _ => {}
 //!     }
 //! }
@@ -60,12 +60,32 @@
 //!
 //! | Platform | Rings with | Pushes |
 //! |---|---|---|
-//! | iOS | CallKit | PushKit VoIP pushes |
-//! | Android | Telecom (a self-managed `ConnectionService`), a full-screen call notification | FCM data messages, through `viso-push` |
-//! | macOS, Windows, Linux, web | the app's own screen | the app's |
+//! | iOS | CallKit: the system's call screen, on the lock screen too, and Recents | PushKit VoIP pushes |
+//! | Android | Telecom (self-managed calls), a full-screen call notification with Answer and Decline | FCM data messages, through `viso-push` |
+//! | macOS, Linux | an urgent notification with Answer and Decline, through `viso-local-notification` | the app's |
+//! | Windows, web | an urgent notification; the app rings the call on its own screen | the app's |
 //!
-//! Where the system has no call integration, what the app asks is done at
-//! once and told back, and the app shows the call itself.
+//! - **iOS**: CallKit activates the audio session as a call's sound may
+//!   start; `viso-audio`'s streams wait for [`CallEvent::AudioStarted`].
+//!   A call back from Recents or a contact comes as [`CallEvent::Dial`].
+//!   A VoIP push must be reported as it comes, which the crate does before
+//!   the app is up: iOS stops waking an app whose pushes ring no call.
+//! - **Android**: a foreground service keeps the app, its microphone and
+//!   camera going while a call is under way; answering opens the app over
+//!   the lock screen. A pushed call rings a minute at most while the app is
+//!   not up to end it, then is [`CallEvent::Missed`].
+//! - **macOS, Windows, Linux, web**: the app shows the call itself; the
+//!   notification only rings it, and is withdrawn once the call stops
+//!   ringing. The app asks the user's leave to notify with
+//!   `viso-local-notification`'s `request_permission`.
+//! - A process with no system call integration (a test's, a bare
+//!   executable) gets what it asks done at once and told back.
+//!
+//! The crate declares what it needs itself: the VoIP and audio background
+//! modes and the push entitlement on iOS, the Telecom permissions and
+//! services on Android. The app names `microphone` (and `camera`, for video
+//! calls) under `[package.permissions]` in `Viso.toml`, with the reason the
+//! user reads.
 
 mod call;
 mod calls;

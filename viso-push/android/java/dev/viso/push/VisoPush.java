@@ -49,7 +49,8 @@ import java.util.concurrent.atomic.AtomicInteger;
  * The Android side of {@code viso-push}: FCM without Firebase's SDK. A registration gets an
  * installation from Firebase Installations, then a token from Google Play services over its
  * messenger; messages come to {@link VisoPushReceiver}, which hands them to the app while it
- * listens and is in the foreground, and otherwise shows their notification or keeps them.
+ * listens and is in the foreground, and otherwise shows their notification or keeps them. A
+ * message carrying a call goes to {@code viso-call} instead, where the app links it.
  */
 public final class VisoPush {
     // The kinds of answer the native side reads.
@@ -515,6 +516,9 @@ public final class VisoPush {
     /** A message from FCM, from {@link VisoPushReceiver}. */
     static void received(Context app, Bundle extras) {
         Bundle message = message(extras);
+        if (call(app, message.getBundle("data"))) {
+            return;
+        }
         boolean notification = message.getString("title") != null
                 || message.getString("body") != null;
         if (listening && foreground()) {
@@ -525,6 +529,25 @@ public final class VisoPush {
             deliver(message, false);
         } else {
             keep(app, message);
+        }
+    }
+
+    /**
+     * Hands a data message carrying a call ({@code viso_call}) to {@code viso-call}, where the
+     * app links it, which rings the call itself; whether it took the message. Reached by name,
+     * so this crate needs nothing of that one.
+     */
+    private static boolean call(Context app, Bundle data) {
+        if (data == null || data.getString("viso_call") == null) {
+            return false;
+        }
+        try {
+            Object taken = Class.forName("dev.viso.call.VisoCall")
+                    .getMethod("push", Context.class, Bundle.class)
+                    .invoke(null, app, data);
+            return Boolean.TRUE.equals(taken);
+        } catch (ReflectiveOperationException | RuntimeException absent) {
+            return false;
         }
     }
 

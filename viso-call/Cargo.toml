@@ -14,3 +14,79 @@ categories.workspace = true
 
 [dependencies]
 viso-common.workspace = true
+
+# CallKit and PushKit; the audio session is handed to CallKit through
+# viso-audio; calls back from Recents reach the app's delegates, which the
+# crate adds methods to at run time.
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2.workspace = true
+block2.workspace = true
+dispatch2.workspace = true
+objc2-foundation = { workspace = true, features = [
+    "block2",
+    "NSArray",
+    "NSBundle",
+    "NSData",
+    "NSDate",
+    "NSDictionary",
+    "NSError",
+    "NSJSONSerialization",
+    "NSObject",
+    "NSSet",
+    "NSString",
+    "NSUUID",
+    "NSValue",
+] }
+objc2-call-kit = { workspace = true, features = [
+    "block2",
+    "dispatch2",
+    "CXAction",
+    "CXAnswerCallAction",
+    "CXCallAction",
+    "CXCallController",
+    "CXCallUpdate",
+    "CXEndCallAction",
+    "CXError",
+    "CXHandle",
+    "CXPlayDTMFCallAction",
+    "CXProvider",
+    "CXProviderConfiguration",
+    "CXSetHeldCallAction",
+    "CXSetMutedCallAction",
+    "CXStartCallAction",
+    "CXTransaction",
+] }
+objc2-push-kit = { workspace = true, features = [
+    "block2",
+    "dispatch2",
+    "PKDefines",
+    "PKPushCredentials",
+    "PKPushPayload",
+    "PKPushRegistry",
+] }
+objc2-ui-kit = { workspace = true, features = [
+    "UIApplication",
+    "UIDevice",
+    "UIResponder",
+    "UISceneConfiguration",
+    "UISceneDefinitions",
+    "UIWindowScene",
+] }
+viso-audio.workspace = true
+
+# Telecom, by the crate's Java, which the app's APK carries.
+[target.'cfg(target_os = "android")'.dependencies]
+jni-sys.workspace = true
+viso-android-env.workspace = true
+
+# A notification rings, where the system has no call integration.
+[target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
+viso-local-notification.workspace = true
+
+# The notifier's thread runs the message loop the tray's clicks come through.
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }

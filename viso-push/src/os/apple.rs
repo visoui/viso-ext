@@ -19,7 +19,7 @@ use std::sync::{Mutex, MutexGuard, Once, OnceLock};
 use block2::DynBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Imp, NSObject, NSObjectProtocol, ProtocolObject, Sel};
-use objc2::{AnyThread, ClassType, MainThreadMarker, class, define_class, ffi, msg_send, sel};
+use objc2::{AnyThread, ClassType, MainThreadMarker, define_class, ffi, msg_send, sel};
 use objc2_foundation::{NSArray, NSBundle, NSData, NSDictionary, NSError, NSString};
 use objc2_user_notifications::{
     UNNotification, UNNotificationDismissActionIdentifier, UNNotificationPresentationOptions,
@@ -49,16 +49,17 @@ static RECEIVED: OnceLock<Option<Imp>> = OnceLock::new();
 static PRESENTING: OnceLock<Option<Imp>> = OnceLock::new();
 static RESPONDED: OnceLock<Option<Imp>> = OnceLock::new();
 
-/// The application class, AppKit's or UIKit's.
-fn application_class() -> &'static AnyClass {
+/// The shared application, AppKit's or UIKit's; `None` in a process that
+/// links neither framework, or has made none. On the main thread.
+fn application() -> Option<*mut AnyObject> {
     #[cfg(target_os = "macos")]
-    {
-        class!(NSApplication)
-    }
+    let name = c"NSApplication";
     #[cfg(not(target_os = "macos"))]
-    {
-        class!(UIApplication)
-    }
+    let name = c"UIApplication";
+    let class = AnyClass::get(name)?;
+    // SAFETY: the class's own accessor, on the main thread.
+    let app: *mut AnyObject = unsafe { msg_send![class, sharedApplication] };
+    (!app.is_null()).then_some(app)
 }
 
 /// The background push method of the application's delegate, and its
@@ -100,9 +101,14 @@ impl System {
                 answer(Err(ServiceError::Failed(reason.clone())));
                 return;
             }
+            let Some(app) = application() else {
+                answer(Err(ServiceError::Failed(
+                    "the process has no application to register".into(),
+                )));
+                return;
+            };
             // SAFETY: the shared application, on the main thread.
             unsafe {
-                let app: *mut AnyObject = msg_send![application_class(), sharedApplication];
                 let _: () = msg_send![app, registerForRemoteNotifications];
             }
         });
@@ -111,10 +117,11 @@ impl System {
 
     pub(crate) fn unregister(&self) -> Reply<()> {
         on_main(|_| {
-            // SAFETY: the shared application, on the main thread.
-            unsafe {
-                let app: *mut AnyObject = msg_send![application_class(), sharedApplication];
-                let _: () = msg_send![app, unregisterForRemoteNotifications];
+            if let Some(app) = application() {
+                // SAFETY: the shared application, on the main thread.
+                unsafe {
+                    let _: () = msg_send![app, unregisterForRemoteNotifications];
+                }
             }
         });
         Reply::ready(Ok(()))
@@ -166,14 +173,11 @@ extern "C" fn at_load() {
 }
 
 fn install_application() -> bool {
-    // SAFETY: the shared application and its delegate, on the main thread.
-    let delegate: Option<Retained<AnyObject>> = unsafe {
-        let app: *mut AnyObject = msg_send![application_class(), sharedApplication];
-        if app.is_null() {
-            return false;
-        }
-        msg_send![app, delegate]
+    let Some(app) = application() else {
+        return false;
     };
+    // SAFETY: the shared application's delegate, on the main thread.
+    let delegate: Option<Retained<AnyObject>> = unsafe { msg_send![app, delegate] };
     let Some(delegate) = delegate else {
         return false;
     };
@@ -206,7 +210,6 @@ fn install_application() -> bool {
         // the process, as it was before, so the application never holds a
         // freed one.
         let _ = Retained::into_raw(delegate.clone());
-        let app: *mut AnyObject = msg_send![application_class(), sharedApplication];
         let none: *mut AnyObject = std::ptr::null_mut();
         let _: () = msg_send![app, setDelegate: none];
         let _: () = msg_send![app, setDelegate: &*delegate];

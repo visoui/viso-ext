@@ -270,6 +270,12 @@ pub enum CallEvent {
     Declined(CallId),
     /// The user ended the call.
     Ended(CallId),
+    /// The call rang out: the system gave up on it unanswered (it timed
+    /// out, do-not-disturb kept it from ringing, the process that rang it
+    /// went), as it does a call a push rang while the app was not up to
+    /// end it. The system's end of a call no longer ringing is told as
+    /// [`Ended`](CallEvent::Ended).
+    Missed(CallId),
     /// The system let the call placed go ahead: the app reaches the other
     /// side, saying it is [`connecting`](crate::Calls::connecting) and
     /// then [`connected`](crate::Calls::connected).

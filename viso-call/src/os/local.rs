@@ -63,9 +63,12 @@ fn sound(ledger: &Ledger, before: bool) {
     }
 }
 
-/// The system's calls, where it has no integration of its own.
+/// The system's calls, where it has no integration of its own: the
+/// fallback of the platforms that have one.
+#[cfg_attr(not(any(target_os = "ios", target_os = "android")), allow(dead_code))]
 pub(crate) struct System;
 
+#[cfg_attr(not(any(target_os = "ios", target_os = "android")), allow(dead_code))]
 impl System {
     pub(crate) fn new(_config: &Config) -> System {
         System

@@ -59,6 +59,7 @@ viso-camera = { version = "0.1.0", path = "viso-camera" }
 viso-screen-capture = { version = "0.1.0", path = "viso-screen-capture" }
 viso-net = { version = "0.1.0", path = "viso-net" }
 viso-rtc = { version = "0.1.0", path = "viso-rtc" }
+viso-local-notification = { version = "0.1.0", path = "viso-local-notification" }
 # Viso's own crates, from a checkout beside this one; `cargo publish` keeps
 # only the version.
 viso-gpu = { version = "0.1.0", path = "../viso/crates/gpu" }
@@ -72,6 +73,7 @@ bitflags = "2.13"
 
 ## Android-specific dependencies used in multiple crates in the workspace.
 jni = { version = "0.22.4", default-features = false }
+jni-sys = "0.4"
 viso-android-env = { path = "viso-android-env", version = "0.1.0" }
 
 # Apple (macOS/iOS/tvOS)
@@ -90,6 +92,8 @@ objc2-photos-ui = { version = "0.3.2", default-features = false, features = [ "s
 objc2-ui-kit = { version = "0.3.2", default-features = false, features = [ "std", ] }
 objc2-uniform-type-identifiers = { version = "0.3.2", default-features = false, features = [ "std", ] }
 objc2-user-notifications = { version = "0.3.2", default-features = false, features = [ "std", ] }
+objc2-call-kit = { version = "0.3.2", default-features = false, features = [ "std", ] }
+objc2-push-kit = { version = "0.3.2", default-features = false, features = [ "std", ] }
 
 # Android
 android-build = "0.1.4"

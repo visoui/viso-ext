@@ -144,7 +144,7 @@ impl Calls {
         self.act(id, Ask::Mute, Action::Mute(muted))
     }
 
-    /// Holds the call or takes it back:
+    /// Holds the call or takes it back, once it is answered or reached:
     /// [`CallEvent::Held`](crate::CallEvent::Held) follows.
     pub fn set_held(&self, id: &CallId, held: bool) -> Reply<()> {
         self.act(id, Ask::Hold, Action::Hold(held))
