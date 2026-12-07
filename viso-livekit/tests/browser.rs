@@ -278,12 +278,17 @@ fn a_room_with_the_web_client(simulcast: bool) {
         });
     }
     let (heard, (video_sid, seen)) = (heard.unwrap(), seen.unwrap());
+    // Three seconds of sound and pictures at least, ten at most: a page's
+    // fake devices may start a while after their tracks are published.
     let start = Instant::now();
     let mut block = [0.0f32; 480];
-    for k in 0..300u64 {
+    for k in 0..1000u64 {
         let due = start + Duration::from_millis(10 * k);
         std::thread::sleep(due.saturating_duration_since(Instant::now()));
         heard.read(&mut block);
+        if k >= 300 && heard.stats().decoded > 100 && seen.stats().frames > 30 {
+            break;
+        }
     }
     let sound = heard.stats();
     assert!(sound.decoded > 100, "{sound:?}");
