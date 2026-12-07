@@ -310,6 +310,12 @@ impl std::fmt::Debug for RemoteVideo {
 }
 
 impl RemoteVideo {
+    /// Whether it ended: the other side sends it no more, sends another
+    /// track in its place, or the call is over.
+    pub fn is_ended(&self) -> bool {
+        self.video.is_ended()
+    }
+
     /// Hands `show` the picture to show now, where it is not the one
     /// handed last; answers whether there was one. Pictures are decoded
     /// as they come and shown in step with the call's sound.

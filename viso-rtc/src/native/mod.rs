@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use str0m::change::{SdpAnswer, SdpOffer, SdpPendingOffer};
 use str0m::channel::{ChannelConfig, ChannelId, Reliability};
 use str0m::format::CodecConfig;
-use str0m::media::MediaKind;
+use str0m::media::{MediaKind, Mid};
 use str0m::rtp::Extension;
 use str0m::{Candidate, Event as RtcEvent, IceConnectionState, Input, Output, Rtc};
 
@@ -43,10 +43,50 @@ pub(crate) use video::{LocalVideo, RemoteVideo};
 
 /// A track's ids in the description that carries it: its stream's and
 /// its own.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 struct Ids {
     stream: String,
     track: String,
+}
+
+/// The stream and track ids each section of the description `sdp` gives
+/// what it sends, by mid: its `a=msid`, else its first `a=ssrc` one's.
+fn msids(sdp: &str) -> Vec<(String, Ids)> {
+    let mut found = Vec::new();
+    let mut section: (Option<&str>, Option<Ids>, Option<Ids>) = (None, None, None);
+    let mut close = |(mid, msid, ssrc): (Option<&str>, Option<Ids>, Option<Ids>)| {
+        if let (Some(mid), Some(ids)) = (mid, msid.or(ssrc)) {
+            found.push((mid.to_owned(), ids));
+        }
+    };
+    let parse = |value: &str| {
+        let mut parts = value.split_whitespace();
+        let stream = parts.next()?;
+        let track = parts.next().unwrap_or_default();
+        Some(Ids {
+            stream: if stream == "-" {
+                String::new()
+            } else {
+                stream.to_owned()
+            },
+            track: track.to_owned(),
+        })
+    };
+    for line in sdp.lines().map(str::trim_end) {
+        if line.starts_with("m=") {
+            close(std::mem::take(&mut section));
+        } else if let Some(mid) = line.strip_prefix("a=mid:") {
+            section.0 = Some(mid);
+        } else if let Some(value) = line.strip_prefix("a=msid:") {
+            section.1 = section.1.take().or_else(|| parse(value));
+        } else if let Some(rest) = line.strip_prefix("a=ssrc:")
+            && let Some((_, value)) = rest.split_once(" msid:")
+        {
+            section.2 = section.2.take().or_else(|| parse(value));
+        }
+    }
+    close(section);
+    found
 }
 
 /// The id a local track of `kind` and `key` takes in this side's offer.
@@ -149,6 +189,9 @@ struct Inner {
     carries: bool,
     channels: HashMap<u64, Chan>,
     ids: HashMap<ChannelId, u64>,
+    /// The ids the other side gave what it sends on each section, by
+    /// mid, as its last description said.
+    heard_ids: Vec<(Mid, Arc<Ids>)>,
     /// The call's audio sections.
     audio: Vec<Audio>,
     /// What is let go of once the lock is.
@@ -494,6 +537,51 @@ impl Inner {
         })
     }
 
+    /// The ids the other side gives what it sends on the section `mid`:
+    /// those its last description said, else the section's own, which a
+    /// section it added took from it.
+    fn heard_ids(&self, mid: Option<Mid>) -> Arc<Ids> {
+        let heard = mid.and_then(|mid| self.heard_ids.iter().find(|(m, _)| *m == mid));
+        match heard {
+            Some((_, ids)) => ids.clone(),
+            None => Arc::new(self.ids(mid).unwrap_or_default()),
+        }
+    }
+
+    /// Takes the ids the other side's description `sdp` gives its tracks.
+    /// The stack keeps those a section first had, where the other side
+    /// may send another track on it later, as an SFU does.
+    fn ids_in(&mut self, sdp: &str) {
+        for (mid, ids) in msids(sdp) {
+            let mid = Mid::from(mid.as_str());
+            self.heard_ids.retain(|(m, _)| *m != mid);
+            self.heard_ids.push((mid, Arc::new(ids)));
+        }
+    }
+
+    /// What the other side sends on each section, as the description just
+    /// taken says: what it sends no more ends, what it sends anew comes.
+    fn renew_remotes(&mut self) {
+        for at in 0..self.audio.len() {
+            let direction = self.audio[at]
+                .mid
+                .and_then(|mid| self.rtc.media(mid))
+                .map(|m| m.direction());
+            if let Some(direction) = direction.filter(|_| !self.audio[at].offered) {
+                self.renew_audio(at, direction);
+            }
+        }
+        for at in 0..self.video.len() {
+            let direction = self.video[at]
+                .mid
+                .and_then(|mid| self.rtc.media(mid))
+                .map(|m| m.direction());
+            if let Some(direction) = direction.filter(|_| !self.video[at].offered) {
+                self.renew_video(at, direction);
+            }
+        }
+    }
+
     fn tell(&mut self, told: Told) {
         self.events.push_back(told);
         self.wake.extend(self.reader.take());
@@ -665,16 +753,23 @@ impl Peer {
         // Opus, its sender told of loss by the other side's reports: no
         // per-packet feedback, which a voice call would pay a third more
         // for. Pictures go as H.264, their feedback per packet steering
-        // the path's estimate, a call with them paying it.
+        // the path's estimate, a call with them paying it; its better
+        // profiles listed first, for the other side to send those.
         let mut codecs = CodecConfig::empty();
         codecs.enable_opus(true, false);
         codecs.enable_h264(true);
-        let params = codecs.params().iter().cloned().map(|mut params| {
-            if params.spec().codec == str0m::format::Codec::Opus {
-                params.set_fb_transport_cc(false);
-            }
-            params
-        });
+        let mut params: Vec<_> = codecs
+            .params()
+            .iter()
+            .cloned()
+            .map(|mut params| {
+                if params.spec().codec == str0m::format::Codec::Opus {
+                    params.set_fb_transport_cc(false);
+                }
+                params
+            })
+            .collect();
+        params.sort_by_key(video::h264_rank);
         let mut builder = Rtc::builder()
             .clear_extension_map()
             .set_extension(1, Extension::AudioLevel)
@@ -689,7 +784,7 @@ impl Peer {
             .set_stats_interval(Some(Duration::from_secs(1)));
         // The path is checked each second, and taken as lost some five
         // seconds after it last answered, as browsers do.
-        *builder.codec_config() = CodecConfig::new_from_payload_params(params.collect());
+        *builder.codec_config() = CodecConfig::new_from_payload_params(params);
         builder.set_max_stun_rto(CONSENT);
         builder.set_max_stun_retransmits(CONSENT_TRIES);
         #[cfg(not(any(target_vendor = "apple", windows)))]
@@ -758,6 +853,7 @@ impl Peer {
                 carries: false,
                 channels: HashMap::new(),
                 ids: HashMap::new(),
+                heard_ids: Vec::new(),
                 audio: Vec::new(),
                 released: Vec::new(),
                 video: Vec::new(),
@@ -861,12 +957,23 @@ impl Peer {
             inner.restart = false;
             inner.negotiated = true;
             inner.carries |= carries_channels(offer);
+            inner.ids_in(offer);
+            inner.renew_remotes();
             inner.remotes_in(offer, Instant::now());
             inner.open_waiting();
             inner.begin();
             inner.described();
             Ok(answer.to_sdp_string())
         })
+    }
+
+    pub(crate) fn withdraw_offer(&self) {
+        self.shared.act(|inner| {
+            if inner.offered.is_some() {
+                inner.withdraw_offer();
+                inner.tell(Told::NegotiationNeeded);
+            }
+        });
     }
 
     pub(crate) fn accept_answer(&self, answer: &str) -> Result<()> {
@@ -884,8 +991,10 @@ impl Peer {
             for chan in inner.channels.values_mut() {
                 chan.offered = false;
             }
+            inner.ids_in(answer);
             inner.audio_answered();
             inner.video_answered();
+            inner.renew_remotes();
             inner.negotiated = true;
             inner.carries |= carries_channels(answer);
             inner.remotes_in(answer, Instant::now());
@@ -1129,5 +1238,45 @@ impl Channel {
                 inner.rtc.direct_api().close_data_channel(id);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_sections_ids_are_its_msid_else_its_ssrcs() {
+        let sdp = "v=0\r\n\
+            m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n\
+            a=mid:0\r\n\
+            m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n\
+            a=mid:1\r\n\
+            a=ssrc:5 msid:PA_a|TR_b TR_b\r\n\
+            a=msid:PA_a|TR_b TR_b\r\n\
+            m=video 9 UDP/TLS/RTP/SAVPF 96\r\n\
+            a=mid:2\r\n\
+            a=ssrc:7 msid:- cam\r\n\
+            m=video 9 UDP/TLS/RTP/SAVPF 96\r\n\
+            a=mid:3\r\n\
+            a=recvonly\r\n";
+        let ids = msids(sdp);
+        assert_eq!(ids.len(), 2, "{ids:?}");
+        assert_eq!(ids[0].0, "1");
+        assert_eq!(
+            ids[0].1,
+            Ids {
+                stream: "PA_a|TR_b".into(),
+                track: "TR_b".into()
+            }
+        );
+        assert_eq!(ids[1].0, "2");
+        assert_eq!(
+            ids[1].1,
+            Ids {
+                stream: String::new(),
+                track: "cam".into()
+            }
+        );
     }
 }

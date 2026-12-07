@@ -8,12 +8,13 @@ use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
+use str0m::Rtc;
 use str0m::bwe::{Bitrate, BweKind};
 use str0m::change::SdpApi;
 use str0m::format::{Codec, PayloadParams};
 use str0m::media::{
     Direction, Frequency, KeyframeRequest, KeyframeRequestKind, MediaAdded, MediaData, MediaKind,
-    MediaTime, Mid,
+    MediaTime, Mid, Pt,
 };
 use str0m::rtp::rtcp::SenderInfo;
 use viso_video::H264Profile;
@@ -60,6 +61,10 @@ pub(super) struct Video {
     remote: Option<Arc<ReceiveShared>>,
     feed: Option<SyncSender<Incoming>>,
     gap: bool,
+    /// The key the app is told of the remote track by, each the other
+    /// side sends on it taking its own, and the ids it gave the track.
+    remote_key: u64,
+    remote_ids: Arc<Ids>,
     /// Whether the path was last shared out with this side's track
     /// sending.
     shared_out: bool,
@@ -80,6 +85,8 @@ impl Video {
             stopping: false,
             feed: None,
             gap: false,
+            remote_key: 0,
+            remote_ids: Arc::default(),
             shared_out: false,
         }
     }
@@ -154,6 +161,50 @@ fn profile_idc(params: &PayloadParams) -> Option<u8> {
         return None;
     }
     Some((spec.format.profile_level_id? >> 16) as u8)
+}
+
+/// The encoder's profile for a `profile_idc`.
+fn profile_of(idc: u8) -> H264Profile {
+    match idc {
+        100 => H264Profile::High,
+        77 => H264Profile::Main,
+        _ => H264Profile::ConstrainedBaseline,
+    }
+}
+
+/// The H.264 payload types a section may send on, packetized as this
+/// side does, with their profiles: in the order the other side prefers
+/// them, which is the order a sender is to take them in (RFC 3264). An
+/// SFU drops what comes on any but the one it put first.
+fn h264_pts(rtc: &Rtc, mid: Mid) -> impl Iterator<Item = (Pt, u8)> + '_ {
+    let params = rtc.codec_config().params();
+    rtc.media(mid)
+        .into_iter()
+        .flat_map(|media| media.remote_pts())
+        .filter_map(move |pt| {
+            let found = params.iter().find(|p| p.pt() == *pt)?;
+            Some((*pt, profile_idc(found)?))
+        })
+}
+
+/// This side's H.264 payload types, as it offers and answers them: the
+/// better profiles first, for the other side to send those.
+pub(super) fn h264_rank(params: &PayloadParams) -> std::cmp::Reverse<u8> {
+    let rank = if params.spec().codec != Codec::H264 {
+        0
+    } else {
+        match params
+            .spec()
+            .format
+            .profile_level_id
+            .map(|id| (id >> 16) as u8)
+        {
+            Some(100) => 3,
+            Some(77) => 2,
+            _ => 1,
+        }
+    };
+    std::cmp::Reverse(rank)
 }
 
 /// Puts the call's tracks this side sends, not yet in a description, in
@@ -233,16 +284,28 @@ impl Inner {
                     }
                 },
             };
-        self.negotiated_video(at, added.direction);
+        self.renew_video(at, added.direction);
     }
 
     /// A section's direction was negotiated, as `direction` from this
     /// side: what the other side sends on it is decoded from now, a track
     /// the app is told of once.
-    pub(super) fn negotiated_video(&mut self, at: usize, direction: Direction) {
-        self.video[at].sends = direction.is_sending();
+    pub(super) fn renew_video(&mut self, at: usize, direction: Direction) {
+        let ids = self.heard_ids(self.video[at].mid);
+        let receiving = direction.is_receiving();
+        let video = &mut self.video[at];
+        video.sends = direction.is_sending();
+        // One the other side sends no more, or sends another in place of,
+        // ends, its decoder with it.
+        if let Some(remote) = video.remote.as_ref()
+            && (!receiving || video.remote_ids != ids)
+        {
+            remote.ended.store(true, Ordering::Relaxed);
+            video.remote = None;
+            video.feed = None;
+        }
         let video = &self.video[at];
-        if direction.is_receiving() && video.remote.is_none() {
+        if receiving && video.remote.is_none() {
             let shared = Arc::new(ReceiveShared::default());
             let (feed, incoming) = sync_channel(FEED);
             let key = video.key;
@@ -261,10 +324,14 @@ impl Inner {
                 log::warn!("viso-rtc: the other side's pictures cannot be decoded: {error}");
                 return;
             }
+            let told = self.key();
             let video = &mut self.video[at];
             video.remote = Some(shared);
             video.feed = Some(feed);
-            self.tell(Told::Video(key));
+            video.gap = false;
+            video.remote_key = told;
+            video.remote_ids = ids;
+            self.tell(Told::Video(told));
         }
         self.set_profiles();
         self.allocate(None);
@@ -282,7 +349,7 @@ impl Inner {
                 .and_then(|mid| self.rtc.media(mid))
                 .map(|media| media.direction());
             if let Some(direction) = direction {
-                self.negotiated_video(at, direction);
+                self.renew_video(at, direction);
             }
         }
     }
@@ -310,8 +377,8 @@ impl Inner {
         }
     }
 
-    /// The profile each track this side sends is coded at: the best its
-    /// section negotiated.
+    /// The profile each track this side sends is coded at: the one the
+    /// other side prefers of those its section negotiated.
     fn set_profiles(&mut self) {
         for at in 0..self.video.len() {
             let Some((mid, local)) = self.video[at]
@@ -321,20 +388,11 @@ impl Inner {
             else {
                 continue;
             };
-            let Some(writer) = self.rtc.writer(mid) else {
+            if self.rtc.media(mid).is_none() {
                 continue;
-            };
-            let best = writer
-                .payload_params()
-                .filter_map(profile_idc)
-                .map(|idc| match idc {
-                    100 => (2, H264Profile::High),
-                    77 => (1, H264Profile::Main),
-                    _ => (0, H264Profile::ConstrainedBaseline),
-                })
-                .max_by_key(|(rank, _)| *rank)
-                .map(|(_, profile)| profile);
-            local.set_profile(best);
+            }
+            let preferred = h264_pts(&self.rtc, mid).next();
+            local.set_profile(preferred.map(|(_, idc)| profile_of(idc)));
         }
     }
 
@@ -465,16 +523,13 @@ impl Inner {
         if !video.shared_out {
             self.allocate(None);
         }
+        // The payload type of the picture's profile the other side prefers,
+        // a constrained baseline one taken for baseline.
+        let pt = h264_pts(&self.rtc, mid)
+            .find(|(_, idc)| *idc == coded.profile)
+            .map(|(pt, _)| pt);
         let Some(writer) = self.rtc.writer(mid) else {
             return;
-        };
-        // The payload type of the picture's profile, a constrained
-        // baseline one taken for baseline.
-        let pt = {
-            let mut fitting = writer
-                .payload_params()
-                .filter(|p| profile_idc(p).is_some_and(|idc| idc == coded.profile));
-            fitting.next().map(|p| p.pt())
         };
         let Some(pt) = pt else {
             log::debug!(
@@ -539,12 +594,13 @@ impl Inner {
         self.allocate(None);
     }
 
-    /// The remote track `key`, for the app.
+    /// The track the other side sends the app is told of by `key`, for
+    /// the app, where it still sends it.
     pub(super) fn remote_video(&self, key: u64) -> Option<RemoteVideo> {
-        let video = self.video.iter().find(|v| v.key == key)?;
+        let video = self.video.iter().find(|v| v.remote_key == key)?;
         Some(RemoteVideo {
             shared: video.remote.clone()?,
-            ids: Arc::new(self.ids(video.mid).unwrap_or_default()),
+            ids: video.remote_ids.clone(),
         })
     }
 }
@@ -649,6 +705,10 @@ pub(crate) struct RemoteVideo {
 }
 
 impl RemoteVideo {
+    pub(crate) fn is_ended(&self) -> bool {
+        self.shared.ended.load(Ordering::Relaxed)
+    }
+
     pub(crate) fn frame(&self, show: impl FnOnce(VideoFrame<'_>)) -> bool {
         self.shared.frame(show)
     }

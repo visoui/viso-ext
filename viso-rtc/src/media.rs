@@ -89,6 +89,12 @@ impl std::fmt::Debug for RemoteAudio {
 }
 
 impl RemoteAudio {
+    /// Whether it ended: the other side sends it no more, sends another
+    /// track in its place, or the call is over.
+    pub fn is_ended(&self) -> bool {
+        self.audio.is_ended()
+    }
+
     /// Mutes or unmutes it, for this side alone.
     pub fn set_muted(&self, muted: bool) {
         self.audio.set_muted(muted);

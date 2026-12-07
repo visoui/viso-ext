@@ -36,12 +36,19 @@ pub(super) struct Audio {
     feed: Option<Feed>,
     player: Option<Player>,
     remote: Option<Arc<TrackShared>>,
+    /// The key its device player goes by, each track the other side
+    /// sends on it taking its own, and the ids it gave the track.
+    remote_key: u64,
+    remote_ids: Arc<Ids>,
     /// Whether this side's track on it stopped, the next offer to say so.
     stopping: bool,
 }
 
 /// How long a frame of sound lasts.
 const FRAME_TIME: Duration = Duration::from_millis(20);
+/// A frame louder than this, in dB below full scale, is taken as voice
+/// in its packet's level.
+const VOICE_LEVEL: u8 = 50;
 
 /// What is let go of once the call's lock is: the device's side of a
 /// track, which takes locks of its own.
@@ -161,28 +168,44 @@ impl Inner {
                             feed: None,
                             player: None,
                             remote: None,
+                            remote_key: 0,
+                            remote_ids: Arc::default(),
                             stopping: false,
                         });
                         self.audio.len() - 1
                     }
                 },
             };
-        self.negotiated_audio(at, added.direction);
+        self.renew_audio(at, added.direction);
     }
 
     /// A section's direction was negotiated, as `direction` from this
     /// side: what the other side sends on it is a track the app is told
-    /// of, once.
-    fn negotiated_audio(&mut self, at: usize, direction: Direction) {
+    /// of, once; one it sends no more, or sends another in place of, ends.
+    pub(super) fn renew_audio(&mut self, at: usize, direction: Direction) {
+        let ids = self.heard_ids(self.audio[at].mid);
+        let receiving = direction.is_receiving();
         let audio = &mut self.audio[at];
         audio.sends = direction.is_sending();
-        if direction.is_receiving() && audio.feed.is_none() && audio.remote.is_none() {
+        if let Some(track) = audio.remote.as_ref()
+            && (!receiving || audio.remote_ids != ids)
+        {
+            track.ended.store(true, Ordering::Relaxed);
+            audio.remote = None;
+            audio.feed = None;
+            audio.player = None;
+            self.released.push(Release::Player(audio.remote_key));
+        }
+        if receiving && self.audio[at].remote.is_none() {
+            let key = self.key();
             let shared = TrackShared::new();
             let (feed, player) = remote(shared.clone());
+            let audio = &mut self.audio[at];
             audio.feed = Some(feed);
             audio.player = Some(player);
             audio.remote = Some(shared);
-            let key = audio.key;
+            audio.remote_key = key;
+            audio.remote_ids = ids;
             self.tell(Told::Audio(key));
         }
     }
@@ -190,9 +213,9 @@ impl Inner {
     /// A section's direction changed in a later negotiation.
     pub(super) fn media_changed(&mut self, changed: MediaChanged) {
         if let Some(at) = self.audio.iter().position(|a| a.mid == Some(changed.mid)) {
-            self.negotiated_audio(at, changed.direction);
+            self.renew_audio(at, changed.direction);
         } else if let Some(at) = self.video.iter().position(|v| v.mid == Some(changed.mid)) {
-            self.negotiated_video(at, changed.direction);
+            self.renew_video(at, changed.direction);
         }
     }
 
@@ -232,12 +255,19 @@ impl Inner {
         }
     }
 
-    /// Writes the frame `bytes` at RTP time `ts` of the local track `key`.
-    fn send_audio(&mut self, key: u64, ts: u64, bytes: &[u8]) {
+    /// Writes the frame `bytes` at RTP time `ts` of the local track `key`,
+    /// telling its level for an SFU to tell who speaks.
+    fn send_audio(&mut self, key: u64, ts: u64, bytes: &[u8], level: u8) {
         if self.state != State::Connected {
             return;
         }
-        let Some(mid) = self.audio.iter().find(|a| a.key == key).and_then(|a| a.mid) else {
+        // A frame coded as its track stopped goes no more.
+        let Some(mid) = self
+            .audio
+            .iter()
+            .find(|a| a.key == key && a.sends)
+            .and_then(|a| a.mid)
+        else {
             return;
         };
         let Some(writer) = self.rtc.writer(mid) else {
@@ -255,6 +285,8 @@ impl Inner {
         // side to put pictures in step with it.
         let now = Instant::now();
         let taken = now.checked_sub(FRAME_TIME).unwrap_or(now);
+        let voice = level < VOICE_LEVEL;
+        let writer = writer.audio_level(-(level as i8), voice);
         if let Err(error) = writer.write(pt, taken, time, bytes.to_vec()) {
             log::debug!("viso-rtc: an audio frame was refused: {error}");
         }
@@ -273,7 +305,7 @@ impl Inner {
                 .and_then(|mid| self.rtc.media(mid))
                 .map(|media| media.direction());
             if let Some(direction) = direction {
-                self.negotiated_audio(at, direction);
+                self.renew_audio(at, direction);
             }
         }
     }
@@ -299,7 +331,7 @@ impl Inner {
                 self.released.push(Release::Mic(audio.key));
             }
             if audio.remote.is_some() {
-                self.released.push(Release::Player(audio.key));
+                self.released.push(Release::Player(audio.remote_key));
             }
             audio.feed = None;
         }
@@ -331,6 +363,8 @@ impl Inner {
             feed: None,
             player: None,
             remote: None,
+            remote_key: 0,
+            remote_ids: Arc::default(),
             stopping: false,
         });
         if self.negotiated {
@@ -364,28 +398,29 @@ impl Inner {
         self.allocate(None);
     }
 
-    /// The remote track `key`, for the app, and its player to start.
+    /// The track the other side sends whose player goes by `key`, for
+    /// the app, and its player to start, where it still sends it.
     pub(super) fn remote_audio(&mut self, key: u64) -> Option<(RemoteAudio, Option<Player>)> {
-        let audio = self.audio.iter_mut().find(|a| a.key == key)?;
+        let audio = self.audio.iter_mut().find(|a| a.remote_key == key)?;
         let track = audio.remote.clone()?;
         let player = audio.player.take();
-        let mid = audio.mid;
         let remote = RemoteAudio {
             key,
             track,
             own: Arc::new(Mutex::new(None)),
-            ids: Arc::new(self.ids(mid).unwrap_or_default()),
+            ids: audio.remote_ids.clone(),
         };
         Some((remote, player))
     }
 }
 
 impl Shared {
-    /// Sends the local track `key`'s frame `bytes` at RTP time `ts`.
-    fn send_audio(&self, key: u64, ts: u64, bytes: &[u8]) {
+    /// Sends the local track `key`'s frame `bytes` at RTP time `ts`, at
+    /// `level` (RFC 6464).
+    fn send_audio(&self, key: u64, ts: u64, bytes: &[u8], level: u8) {
         let after = {
             let mut inner = self.lock();
-            inner.send_audio(key, ts, bytes);
+            inner.send_audio(key, ts, bytes, level);
             inner.drive();
             inner.after()
         };
@@ -427,9 +462,9 @@ impl LocalAudio {
             AudioSource::Microphone => {
                 let send = {
                     let weak = weak.clone();
-                    Box::new(move |ts: u64, bytes: &[u8]| {
+                    Box::new(move |ts: u64, bytes: &[u8], level: u8| {
                         if let Some(call) = weak.upgrade() {
-                            call.send_audio(key, ts, bytes);
+                            call.send_audio(key, ts, bytes, level);
                         }
                     })
                 };
@@ -472,7 +507,9 @@ impl LocalAudio {
         sender
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .push(samples, rate, |ts, bytes| call.send_audio(key, ts, bytes));
+            .push(samples, rate, |ts, bytes, level| {
+                call.send_audio(key, ts, bytes, level)
+            });
     }
 
     pub(crate) fn stop(&self) {
@@ -535,6 +572,10 @@ impl RemoteAudio {
         if held.is_some() {
             *self.own.lock().unwrap_or_else(|e| e.into_inner()) = held;
         }
+    }
+
+    pub(crate) fn is_ended(&self) -> bool {
+        self.track.ended.load(Ordering::Relaxed)
     }
 
     pub(crate) fn set_muted(&self, muted: bool) {

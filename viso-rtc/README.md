@@ -102,14 +102,16 @@ call's track shown under the same name takes its place. The app can
 also take each picture itself with `RemoteVideo::frame`.
 
 Pictures go as H.264, Constrained Baseline, Main or High as the other
-side takes, coded and decoded by the platform's hardware. The path's
+side prefers, coded and decoded by the platform's hardware. The path's
 estimate (TWCC) is shared among the tracks sent after the voice's
 share: a camera's track gives up resolution as it narrows, from 720p
 down to 180p, keeping its frame rate, and takes it back once the path
 has held more for a few seconds; a screen's keeps its size, for text to
 stay sharp, and gives up frames instead, down to 2 a second. A picture
 lost is repaired by a keyframe the receiving side asks for (PLI).
-Muting a video track sends nothing; the track stays in the call.
+Muting a video track sends nothing; the track stays in the call. A
+remote track the other side sends no more, or sends another in place
+of, is ended (`is_ended`); one sent in its place comes as a new event.
 
 Across the internet a call needs servers: STUN to learn the address
 its network shows the world, TURN to relay through where no other side

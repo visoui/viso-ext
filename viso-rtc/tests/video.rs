@@ -729,6 +729,8 @@ fn stopped_tracks_leave_the_call() {
     film_.peers[0].accept_answer(&answer).unwrap();
     filming.join().unwrap();
     let seen = film_.seen[1].as_ref().unwrap();
+    // The other side's track ends with it.
+    assert!(seen.is_ended());
     let stopped = seen.stats().frames;
     assert!(stopped > 10, "{stopped} pictures before the stop");
     std::thread::sleep(Duration::from_millis(500));
@@ -750,6 +752,11 @@ fn stopped_tracks_leave_the_call() {
     let audio = &offer[offer.find("m=audio").unwrap()..offer.find("m=video").unwrap()];
     assert!(!audio.contains("a=sendrecv"), "{offer}");
     assert!(offer.matches("m=video").count() == 2, "{offer}");
+    let heard = film_.heard[1].as_ref().unwrap();
+    assert!(!heard.is_ended());
+    let answer = film_.peers[1].accept_offer(&offer).unwrap();
+    film_.peers[0].accept_answer(&answer).unwrap();
+    assert!(heard.is_ended());
     film_.peers[0].close();
 }
 

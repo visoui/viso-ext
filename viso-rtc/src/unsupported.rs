@@ -27,6 +27,10 @@ impl Peer {
         match *self {}
     }
 
+    pub(crate) fn withdraw_offer(&self) {
+        match *self {}
+    }
+
     pub(crate) fn add_candidate(&self, _candidate: &str) -> Result<()> {
         match *self {}
     }
@@ -130,6 +134,10 @@ impl LocalAudio {
 pub(crate) enum RemoteAudio {}
 
 impl RemoteAudio {
+    pub(crate) fn is_ended(&self) -> bool {
+        match *self {}
+    }
+
     pub(crate) fn set_muted(&self, _muted: bool) {
         match *self {}
     }
@@ -196,6 +204,10 @@ impl LocalVideo {
 pub(crate) enum RemoteVideo {}
 
 impl RemoteVideo {
+    pub(crate) fn is_ended(&self) -> bool {
+        match *self {}
+    }
+
     pub(crate) fn frame(&self, _show: impl FnOnce(VideoFrame<'_>)) -> bool {
         match *self {}
     }

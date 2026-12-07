@@ -111,6 +111,13 @@ impl Peer {
         self.peer.accept_answer(answer)
     }
 
+    /// Withdraws this side's offer, where its answer will not come, as
+    /// where the signaling lost it: what it carried waits for the next,
+    /// [`Event::NegotiationNeeded`] asking for one.
+    pub fn withdraw_offer(&self) {
+        self.peer.withdraw_offer();
+    }
+
     /// Takes a candidate of the other side's, as its `candidate:` line;
     /// an empty one, the end of them, is taken as such. One of an address
     /// this side cannot reach, a browser's `.local` name, is passed over.

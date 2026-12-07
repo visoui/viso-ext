@@ -183,9 +183,19 @@ pub(crate) fn remote(shared: Arc<TrackShared>) -> (Feed, Player) {
     (Feed { packets }, player)
 }
 
+/// A frame's level as its packet carries it (RFC 6464): how far its power
+/// is below full scale, in dB, `0..=127`, `127` for silence.
+fn dbov(samples: &[f32]) -> u8 {
+    let power = samples.iter().map(|x| x * x).sum::<f32>() / samples.len().max(1) as f32;
+    if power <= 1e-13 {
+        return 127;
+    }
+    (-10.0 * power.log10()).round().clamp(0.0, 127.0) as u8
+}
+
 /// What sends a local track: its samples converted to the codec's rate,
 /// framed, metered and encoded, each frame handed to `send` with its RTP
-/// timestamp.
+/// timestamp and its level (RFC 6464).
 pub(crate) struct Sender {
     encoder: Encoder,
     rate: u32,
@@ -217,7 +227,12 @@ impl Sender {
 
     /// Takes `samples`, mono at `rate`, handing each whole frame encoded
     /// to `send`.
-    pub(crate) fn push(&mut self, samples: &[f32], rate: u32, mut send: impl FnMut(u64, &[u8])) {
+    pub(crate) fn push(
+        &mut self,
+        samples: &[f32],
+        rate: u32,
+        mut send: impl FnMut(u64, &[u8], u8),
+    ) {
         if rate != self.rate {
             self.rate = rate;
             self.resampler = Resampler::new(rate, RATE);
@@ -243,15 +258,32 @@ impl Sender {
             } else {
                 self.shared.level.set(level);
             }
+            let dbov = dbov(&self.frame);
             if let Some(len) = self.encoder.encode(&self.frame, &mut self.packet) {
                 // Silence the encoder leaves out, a packet of its header
                 // alone, goes unsent, its time passing all the same.
                 if len > 2 {
-                    send(self.ts, &self.packet[..len]);
+                    send(self.ts, &self.packet[..len], dbov);
                 }
             }
             self.ts += FRAME as u64;
         }
         self.pending.drain(..start);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_frames_level_is_its_power_below_full_scale() {
+        let full: Vec<f32> = (0..FRAME)
+            .map(|i| if i % 2 == 0 { 1.0 } else { -1.0 })
+            .collect();
+        assert_eq!(dbov(&full), 0);
+        let tenth: Vec<f32> = full.iter().map(|x| x * 0.1).collect();
+        assert_eq!(dbov(&tenth), 20);
+        assert_eq!(dbov(&[0.0; FRAME]), 127);
     }
 }

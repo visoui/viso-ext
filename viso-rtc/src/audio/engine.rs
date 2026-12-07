@@ -30,8 +30,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Where a frame encoded goes, with its RTP timestamp.
-pub(crate) type SendFrame = Box<dyn FnMut(u64, &[u8]) + Send>;
+/// Where a frame encoded goes, with its RTP timestamp and level.
+pub(crate) type SendFrame = Box<dyn FnMut(u64, &[u8], u8) + Send>;
 
 /// A local track taking the microphone: what sends it, and where.
 pub(crate) struct Mic {
