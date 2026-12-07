@@ -346,6 +346,13 @@ fn candidates(config: &EncoderConfig) -> Vec<(&'static str, String)> {
     let rt = config.realtime;
     let preset = if rt { "ultrafast" } else { "medium" };
     let tune = if rt { " tune=zerolatency" } else { "" };
+    // x264's presets leave its quantizer no floor: a live picture too
+    // plain to fill the bitrate is then coded near losslessly, where each
+    // frame's size follows the picture's least change rather than the
+    // bitrate, and the stream swings with it. Live, it stops where
+    // OpenH264 stops on its own, past what shows, spending what the
+    // picture needs.
+    let x264_floor = if rt { " qp-min=12" } else { "" };
     // x265's fastest preset skips the analysis of a block whose
     // neighbours it skipped (`rskip`), and so keeps a block that changed
     // as it was: a picture's flat patches flipping stay unflipped.
@@ -489,7 +496,7 @@ fn candidates(config: &EncoderConfig) -> Vec<(&'static str, String)> {
             (
                 "x264enc",
                 format!(
-                    "x264enc bitrate={kbps} key-int-max={gop} bframes=0 speed-preset={preset}{tune}"
+                    "x264enc bitrate={kbps} key-int-max={gop} bframes=0 speed-preset={preset}{tune}{x264_floor}"
                 ),
             ),
             (
@@ -1126,5 +1133,21 @@ mod tests {
         assert_eq!(engine("nvav1enc"), Engine::Hardware);
         assert_eq!(engine("svtav1enc"), Engine::Software);
         assert_eq!(bitrate_names("svtav1enc").len(), 2);
+    }
+
+    #[test]
+    fn a_live_x264_keeps_a_quantizer_floor() {
+        let x264 = |realtime| {
+            let config = EncoderConfig::new(640, 360, 15.0)
+                .bitrate(2_000_000)
+                .realtime(realtime);
+            candidates(&config)
+                .into_iter()
+                .find(|(f, _)| *f == "x264enc")
+                .unwrap()
+                .1
+        };
+        assert!(x264(true).contains(" qp-min=12"));
+        assert!(!x264(false).contains("qp-min"));
     }
 }
