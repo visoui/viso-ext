@@ -44,6 +44,14 @@
 //! closes. When a call or another app takes the sound, every stream is held
 //! until it is given back ([`watch_session`]).
 //!
+//! A call's sound goes through a route ([`routes`], [`set_route`],
+//! [`watch_routes`]): the earpiece, the speaker, a wired or Bluetooth
+//! headset, which phones choose among for [`Session::Call`]; elsewhere the
+//! system's default devices serve. Where the system's call integration
+//! owns the session (CallKit, through `viso-call`), the session is handed
+//! to it ([`hand_session_to_system`]): streams wait, held, until the system
+//! activates it.
+//!
 //! Capturing needs the user's leave: the app's package names why it
 //! records (`[package.permissions] microphone` in `Viso.toml`), which the
 //! OS shows when it asks. [`permission`] tells where it stands and

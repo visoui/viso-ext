@@ -13,6 +13,13 @@
 //! An interruption — a call, an alarm, another app's playback — stops
 //! every stream's unit; they start again as it ends, where the system says
 //! to resume, or as the app asks.
+//!
+//! The session may be handed to the system's call integration, which
+//! activates it as a call's sound starts and deactivates it as the call
+//! ends. While it is handed the session is set up for the call, never
+//! activated or deactivated here, and the streams run only while the
+//! system has it active; those still open as it is taken back are held as
+//! after an interruption, until the app asks for the sound back.
 
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -51,33 +58,50 @@ struct State {
     level: Level,
     active: bool,
     streams: Vec<Weak<Shared>>,
+    /// Whether the system's call integration activates the session.
+    handed: bool,
+    /// Whether a call's sound goes to the receiver rather than the speaker
+    /// where no headset takes it.
+    receiver: bool,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
     level: Level::None,
     active: false,
     streams: Vec::new(),
+    handed: false,
+    receiver: false,
 });
 
 /// Whether an interruption holds the streams: read as a unit starts, with
 /// its stream's lock held, so apart from `STATE`.
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
+/// Whether the streams wait for the system to activate the session handed
+/// to it: `handed` and not `active`, kept apart from `STATE` as above.
+static AWAITING: AtomicBool = AtomicBool::new(false);
+
 fn state() -> MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn session() -> Retained<AVAudioSession> {
+pub(super) fn session() -> Retained<AVAudioSession> {
     // SAFETY: the process's one session.
     unsafe { AVAudioSession::sharedInstance() }
 }
 
-fn platform(error: Retained<NSError>) -> Error {
+pub(super) fn platform(error: Retained<NSError>) -> Error {
     Error::Platform(error.localizedDescription().to_string())
 }
 
-/// Sets the session's category up for `level` in `session`.
-fn configure(level: Level, app: Session) -> Result<()> {
+/// Notes whether the streams wait for the system's activation.
+fn mark(state: &State) {
+    AWAITING.store(state.handed && !state.active, Ordering::Release);
+}
+
+/// Sets the session's category up for `level` in `session`, a call's
+/// sound on the receiver where `receiver`.
+fn configure(level: Level, app: Session, receiver: bool) -> Result<()> {
     type Options = AVAudioSessionCategoryOptions;
     let prompt = Options::DuckOthers | Options::InterruptSpokenAudioAndMixWithOthers;
     // SAFETY: the categories and modes are framework constants, each with
@@ -107,8 +131,11 @@ fn configure(level: Level, app: Session) -> Result<()> {
                 } else {
                     AVAudioSessionModeDefault
                 },
-                Options::DefaultToSpeaker
-                    | Options::AllowBluetoothHFP
+                if receiver {
+                    Options::empty()
+                } else {
+                    Options::DefaultToSpeaker
+                } | Options::AllowBluetoothHFP
                     | match app {
                         Session::Ambient => Options::MixWithOthers,
                         Session::Prompt => prompt,
@@ -124,9 +151,15 @@ fn configure(level: Level, app: Session) -> Result<()> {
     result.map_err(platform)
 }
 
-/// Whether an interruption holds the streams.
+/// Sets the session up for the call it is handed for.
+fn configure_call(state: &State) -> Result<()> {
+    configure(Level::VoiceChat, Session::Call, state.receiver)
+}
+
+/// Whether an interruption holds the streams, or the system's activation
+/// of the session handed to it.
 pub(crate) fn held() -> bool {
-    INTERRUPTED.load(Ordering::Acquire)
+    INTERRUPTED.load(Ordering::Acquire) || AWAITING.load(Ordering::Acquire)
 }
 
 /// The streams still open.
@@ -134,17 +167,31 @@ fn live(state: &State) -> Vec<Arc<Shared>> {
     state.streams.iter().filter_map(Weak::upgrade).collect()
 }
 
-/// Takes the session back from an interruption: active again, its streams
-/// started.
-fn reclaim(state: &mut State) -> Result<()> {
-    // SAFETY: activating the process's session.
-    unsafe { session().setActive_error(true) }.map_err(|_| Error::Interrupted)?;
-    state.active = true;
-    if INTERRUPTED.swap(false, Ordering::AcqRel) {
-        for shared in live(state) {
-            let mut control = shared.control.lock().unwrap_or_else(|e| e.into_inner());
+/// Starts every stream's unit that is not paused or held, or stops them
+/// all.
+fn run_all(state: &State, run: bool) {
+    for shared in live(state) {
+        let mut control = shared.control.lock().unwrap_or_else(|e| e.into_inner());
+        if run {
             shared.start(&mut control);
+        } else {
+            shared.stop(&mut control);
         }
+    }
+}
+
+/// Takes the session back from an interruption: active again, its streams
+/// started. A session handed to the system is left for it to activate,
+/// the streams waiting for that.
+fn reclaim(state: &mut State) -> Result<()> {
+    if !state.handed {
+        // SAFETY: activating the process's session.
+        unsafe { session().setActive_error(true) }.map_err(|_| Error::Interrupted)?;
+        state.active = true;
+        mark(state);
+    }
+    if INTERRUPTED.swap(false, Ordering::AcqRel) {
+        run_all(state, true);
         tell(SessionEvent::Resumed);
     }
     Ok(())
@@ -154,22 +201,24 @@ fn reclaim(state: &mut State) -> Result<()> {
 fn interrupted() {
     let mut state = state();
     state.active = false;
+    mark(&state);
     if !INTERRUPTED.swap(true, Ordering::AcqRel) {
-        for shared in live(&state) {
-            let mut control = shared.control.lock().unwrap_or_else(|e| e.into_inner());
-            shared.stop(&mut control);
-        }
+        run_all(&state, false);
         tell(SessionEvent::Interrupted);
     }
 }
 
 /// The media services restarted: every unit is gone, and the session is
-/// set up again as streams open anew.
+/// set up again as streams open anew, or for the call it is handed for.
 fn reset() {
     let mut state = state();
     state.level = Level::None;
     state.active = false;
+    mark(&state);
     INTERRUPTED.store(false, Ordering::Release);
+    if state.handed {
+        let _ = configure_call(&state);
+    }
     for shared in live(&state) {
         let mut control = shared.control.lock().unwrap_or_else(|e| e.into_inner());
         shared.stop(&mut control);
@@ -233,7 +282,74 @@ fn observe() {
 
 pub(crate) fn apply_session(app: Session) -> Result<()> {
     let state = state();
-    configure(state.level, app)
+    if state.handed {
+        return Ok(());
+    }
+    configure(state.level, app, state.receiver)
+}
+
+pub(crate) fn hand_session_to_system(handed: bool) {
+    let mut state = state();
+    if state.handed == handed {
+        return;
+    }
+    state.handed = handed;
+    if handed {
+        let _ = configure_call(&state);
+    } else {
+        let _ = configure(state.level, crate::session(), state.receiver);
+        if state.streams.is_empty() {
+            if state.active {
+                // SAFETY: deactivating the process's session, which no
+                // stream uses; other apps are told they may play again.
+                let _ = unsafe {
+                    session().setActive_withOptions_error(
+                        false,
+                        AVAudioSessionSetActiveOptions::NotifyOthersOnDeactivation,
+                    )
+                };
+                state.active = false;
+            }
+        } else if !state.active && !INTERRUPTED.swap(true, Ordering::AcqRel) {
+            // The system deactivated the session under the streams still
+            // open: held until the app asks for the sound back.
+            tell(SessionEvent::Interrupted);
+        }
+    }
+    mark(&state);
+}
+
+pub(crate) fn system_session_active(active: bool) {
+    let mut state = state();
+    state.active = active;
+    mark(&state);
+    // The system's activation gives the sound back, whether or not an
+    // interruption's end was told.
+    let resumed = active && INTERRUPTED.swap(false, Ordering::AcqRel);
+    if state.handed {
+        run_all(&state, active);
+    }
+    if resumed {
+        tell(SessionEvent::Resumed);
+    }
+}
+
+/// Sends a call's sound to the receiver rather than the speaker where no
+/// headset takes it, or not, setting the session up again where it is set
+/// up for a call.
+pub(super) fn prefer_receiver(receiver: bool) -> Result<()> {
+    let mut state = state();
+    if state.receiver == receiver {
+        return Ok(());
+    }
+    state.receiver = receiver;
+    if state.handed {
+        configure_call(&state)
+    } else if state.level >= Level::Record {
+        configure(state.level, crate::session(), receiver)
+    } else {
+        Ok(())
+    }
 }
 
 pub(crate) fn resume_session() -> Result<()> {
@@ -335,8 +451,9 @@ fn input_port(uid: &str) -> Option<Retained<AVAudioSessionPortDescription>> {
 }
 
 /// Sets the session up for the stream, activates it unless interrupted —
-/// asking for it back then, the stream held where refused — and prefers
-/// its input port and block size.
+/// asking for it back then, the stream held where refused — or handed to
+/// the system, which activates it, and prefers its input port and block
+/// size.
 pub(crate) fn prepare(direction: Direction, config: &Config) -> Result<()> {
     let wanted = match direction {
         Direction::Output => Level::Playback,
@@ -346,12 +463,15 @@ pub(crate) fn prepare(direction: Direction, config: &Config) -> Result<()> {
     {
         let mut state = state();
         if wanted > state.level {
-            configure(wanted, crate::session())?;
+            // A session handed to the system is set up for the call.
+            if !state.handed {
+                configure(wanted, crate::session(), state.receiver)?;
+            }
             state.level = wanted;
         }
         if held() {
             let _ = reclaim(&mut state);
-        } else if !state.active {
+        } else if !state.active && !state.handed {
             // SAFETY: activating the process's session.
             unsafe { session().setActive_error(true) }.map_err(platform)?;
             state.active = true;
@@ -459,7 +579,8 @@ fn closed(shared: &Weak<Shared>) {
     if !state.streams.is_empty() {
         return;
     }
-    if state.active {
+    // A session handed to the system stays as the system has it.
+    if state.active && !state.handed {
         // SAFETY: deactivating the process's session, its I/O stopped;
         // other apps are told they may play again.
         let _ = unsafe {

@@ -1,6 +1,7 @@
 //! Android: AAudio streams ([`aaudio`]), and the devices, the microphone
-//! permission and the audio focus ([`session`]) through the
-//! `dev.viso.audio.VisoAudio` Java class this crate carries.
+//! permission, the audio focus ([`session`]) and the call's routes
+//! ([`route`]) through the `dev.viso.audio.VisoAudio` Java class this crate
+//! carries.
 //!
 //! The class is compiled into a dex at build time and loaded through an
 //! `InMemoryDexClassLoader` under the app's class loader, which finds the
@@ -64,6 +65,9 @@ struct Java {
     ask: jmethodID,
     focus: jmethodID,
     abandon: jmethodID,
+    routes: jmethodID,
+    route: jmethodID,
+    set_route: jmethodID,
 }
 
 // SAFETY: the VM, global references and method ids are not tied to the
@@ -217,7 +221,7 @@ unsafe fn load(env: *mut JNIEnv, vm: *mut JavaVM, app: jobject) -> Option<Java> 
         };
         Some(Java {
             vm,
-            new: method(env, class, c"<init>", c"(Landroid/content/Context;J)V")?,
+            new: method(env, class, c"<init>", c"(Landroid/content/Context;JZ)V")?,
             close: method(env, class, c"close", c"()V")?,
             devices: fixed(
                 c"devices",
@@ -227,6 +231,9 @@ unsafe fn load(env: *mut JNIEnv, vm: *mut JavaVM, app: jobject) -> Option<Java> 
             ask: fixed(c"ask", c"(Landroid/app/Activity;J)V")?,
             focus: fixed(c"focus", c"(Landroid/content/Context;IIIZJ)I")?,
             abandon: fixed(c"abandon", c"(Landroid/content/Context;)V")?,
+            routes: fixed(c"routes", c"(Landroid/content/Context;)[Ljava/lang/String;")?,
+            route: fixed(c"route", c"(Landroid/content/Context;)Ljava/lang/String;")?,
+            set_route: fixed(c"setRoute", c"(Landroid/content/Context;I)Z")?,
             class: env_call!(env, NewGlobalRef, class),
             context: app,
         })
@@ -494,7 +501,13 @@ struct Watcher(jobject);
 // SAFETY: a global reference, usable from any thread.
 unsafe impl Send for Watcher {}
 
-pub(crate) fn watch_devices(mut on_change: Box<dyn FnMut() + Send>) -> Result<Subscription> {
+pub(crate) fn watch_devices(on_change: Box<dyn FnMut() + Send>) -> Result<Subscription> {
+    watch(on_change, false)
+}
+
+/// Calls `on_change` as the devices come and go, and with `routes` as the
+/// route a call takes changes.
+fn watch(mut on_change: Box<dyn FnMut() + Send>, routes: bool) -> Result<Subscription> {
     let java = java().ok_or(Error::Unsupported)?;
     let env = attached(java.vm).ok_or(Error::Unsupported)?;
     let key = NEXT_KEY.fetch_add(1, Ordering::Relaxed);
@@ -512,7 +525,14 @@ pub(crate) fn watch_devices(mut on_change: Box<dyn FnMut() + Send>) -> Result<Su
             NewObjectA,
             java.class,
             java.new,
-            [jvalue { l: java.context }, jvalue { j: key }].as_ptr()
+            [
+                jvalue { l: java.context },
+                jvalue { j: key },
+                jvalue {
+                    z: jboolean::from(routes),
+                },
+            ]
+            .as_ptr()
         );
         let global = if clear(env) && !local.is_null() {
             env_call!(env, NewGlobalRef, local)
@@ -528,7 +548,11 @@ pub(crate) fn watch_devices(mut on_change: Box<dyn FnMut() + Send>) -> Result<Su
         if let Some(watches) = WATCHES.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
             watches.remove(&key);
         }
-        return Err(Error::Platform("watching the devices failed".into()));
+        return Err(Error::Platform(if routes {
+            "watching the routes failed".into()
+        } else {
+            "watching the devices failed".into()
+        }));
     }
     // Registering tells of the devices there already: that first notice is
     // not a change.

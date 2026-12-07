@@ -2,8 +2,10 @@ package dev.viso.audio;
 
 import android.Manifest;
 import android.app.Activity;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.media.AudioAttributes;
@@ -15,30 +17,65 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 
 import dev.viso.VisoActivity;
 
 /**
  * The audio devices as the audio manager lists them, a watch over them while
- * an instance is open, the microphone permission, asked of the activity, and
- * the audio focus with a call's mode and route. What happens is told to the
- * native side by key: a watch until it is closed, an answer once, the focus's
- * changes until it is abandoned or asked for anew.
+ * an instance is open, the microphone permission, asked of the activity, the
+ * audio focus with a call's mode and route, and the routes a call may be
+ * given. What happens is told to the native side by key: a watch until it is
+ * closed, an answer once, the focus's changes until it is abandoned or asked
+ * for anew.
  */
 final class VisoAudio extends AudioDeviceCallback {
     private static final int REQUEST = 0x5649_4f41;
 
+    private final Context context;
     private final AudioManager audio;
     private final long key;
     private boolean closed;
+    /** The communication device's listener, on API 31 and later, while it watches routes. */
+    private Object communication;
+    /** The Bluetooth headset's audio state's receiver, before API 31, while it watches routes. */
+    private BroadcastReceiver sco;
 
-    /** Watches the devices, telling the native side under `key`. */
-    VisoAudio(Context context, long key) {
+    /** The watches over the routes, told of a route chosen before API 31. */
+    private static final Set<VisoAudio> WATCHING = new HashSet<>();
+
+    /**
+     * Watches the devices, and with `routes` the route a call takes, telling the native side
+     * under `key`.
+     */
+    VisoAudio(Context context, long key, boolean routes) {
+        this.context = context;
         this.audio = context.getSystemService(AudioManager.class);
         this.key = key;
         audio.registerAudioDeviceCallback(this, new Handler(Looper.getMainLooper()));
+        if (!routes) {
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 31) {
+            AudioManager.OnCommunicationDeviceChangedListener listener = device -> changed();
+            audio.addOnCommunicationDeviceChangedListener(context.getMainExecutor(), listener);
+            communication = listener;
+        } else {
+            sco = new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context context, Intent intent) {
+                    changed();
+                }
+            };
+            context.registerReceiver(sco,
+                    new IntentFilter(AudioManager.ACTION_SCO_AUDIO_STATE_UPDATED));
+        }
+        synchronized (WATCHING) {
+            WATCHING.add(this);
+        }
     }
 
     /** Stops the watch: nothing is told under its key after this returns. */
@@ -47,6 +84,16 @@ final class VisoAudio extends AudioDeviceCallback {
             closed = true;
         }
         audio.unregisterAudioDeviceCallback(this);
+        if (Build.VERSION.SDK_INT >= 31 && communication != null) {
+            audio.removeOnCommunicationDeviceChangedListener(
+                    (AudioManager.OnCommunicationDeviceChangedListener) communication);
+        }
+        if (sco != null) {
+            context.unregisterReceiver(sco);
+        }
+        synchronized (WATCHING) {
+            WATCHING.remove(this);
+        }
     }
 
     @Override
@@ -249,11 +296,22 @@ final class VisoAudio extends AudioDeviceCallback {
         audio.setMode(AudioManager.MODE_NORMAL);
     }
 
-    /** Puts a call on a headset where one is in, else the speaker rather than the earpiece. */
+    /**
+     * Puts a call on the route the app chose while it is there, else on a headset where one is
+     * in, else the speaker rather than the earpiece.
+     */
     @SuppressWarnings("deprecation")
     private static synchronized void route(AudioManager audio) {
         if (routing == null) {
             return;
+        }
+        if (chosen != AUTOMATIC) {
+            AudioDeviceInfo device = find(audio, chosen);
+            if (device != null) {
+                apply(audio, device);
+                return;
+            }
+            chosen = AUTOMATIC;
         }
         if (Build.VERSION.SDK_INT >= 31) {
             AudioDeviceInfo speaker = null;
@@ -280,6 +338,152 @@ final class VisoAudio extends AudioDeviceCallback {
             }
             audio.setSpeakerphoneOn(!headset);
         }
+    }
+
+    // ---- Routes ----
+
+    /** No route chosen: the call takes a headset where one is in, else the speaker. */
+    private static final int AUTOMATIC = -1;
+    /** The id of the device the app chose for the call, until it goes. */
+    private static int chosen = AUTOMATIC;
+
+    /**
+     * The routes a call's sound may take, one line each: the device's id, its type and its
+     * product name.
+     */
+    static synchronized String[] routes(Context context) {
+        List<AudioDeviceInfo> devices = callDevices(context.getSystemService(AudioManager.class));
+        String[] out = new String[devices.size()];
+        for (int i = 0; i < out.length; i++) {
+            out[i] = line(devices.get(i));
+        }
+        return out;
+    }
+
+    /** The route the call's sound takes now, as a line of {@link #routes}, or null. */
+    static synchronized String route(Context context) {
+        AudioDeviceInfo device = current(context.getSystemService(AudioManager.class));
+        return device == null ? null : line(device);
+    }
+
+    /** Sends the call's sound through the device `id` until another is chosen or it goes. */
+    static synchronized boolean setRoute(Context context, int id) {
+        AudioManager audio = context.getSystemService(AudioManager.class);
+        AudioDeviceInfo device = find(audio, id);
+        if (device == null) {
+            return false;
+        }
+        chosen = id;
+        boolean done = apply(audio, device);
+        if (Build.VERSION.SDK_INT < 31) {
+            // The speakerphone tells no one it changed.
+            List<VisoAudio> watching;
+            synchronized (WATCHING) {
+                watching = new ArrayList<>(WATCHING);
+            }
+            for (VisoAudio watch : watching) {
+                watch.changed();
+            }
+        }
+        return done;
+    }
+
+    private static String line(AudioDeviceInfo device) {
+        CharSequence name = device.getProductName();
+        return device.getId() + "\t" + device.getType() + "\t"
+                + (name == null ? "" : name.toString().replace('\t', ' '));
+    }
+
+    private static AudioDeviceInfo find(AudioManager audio, int id) {
+        for (AudioDeviceInfo device : callDevices(audio)) {
+            if (device.getId() == id) {
+                return device;
+            }
+        }
+        return null;
+    }
+
+    private static boolean wired(int type) {
+        return type == AudioDeviceInfo.TYPE_WIRED_HEADSET
+                || type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+                || type == AudioDeviceInfo.TYPE_USB_HEADSET;
+    }
+
+    /**
+     * The devices a call may take: those the system offers for communication; before API 31
+     * the phone's own, a headset plugged in, which takes the earpiece's place, and a Bluetooth
+     * headset.
+     */
+    private static List<AudioDeviceInfo> callDevices(AudioManager audio) {
+        if (Build.VERSION.SDK_INT >= 31) {
+            return audio.getAvailableCommunicationDevices();
+        }
+        List<AudioDeviceInfo> out = new ArrayList<>();
+        boolean headset = false;
+        for (AudioDeviceInfo device : audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+            int type = device.getType();
+            headset |= wired(type);
+            if (type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+                    || type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER || wired(type)
+                    || type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
+                out.add(device);
+            }
+        }
+        if (headset) {
+            List<AudioDeviceInfo> reachable = new ArrayList<>();
+            for (AudioDeviceInfo device : out) {
+                if (device.getType() != AudioDeviceInfo.TYPE_BUILTIN_EARPIECE) {
+                    reachable.add(device);
+                }
+            }
+            return reachable;
+        }
+        return out;
+    }
+
+    /** The device the call's sound takes now. */
+    @SuppressWarnings("deprecation")
+    private static AudioDeviceInfo current(AudioManager audio) {
+        if (Build.VERSION.SDK_INT >= 31) {
+            return audio.getCommunicationDevice();
+        }
+        List<AudioDeviceInfo> devices = callDevices(audio);
+        int[] order = audio.isBluetoothScoOn()
+                ? new int[] {AudioDeviceInfo.TYPE_BLUETOOTH_SCO}
+                : audio.isSpeakerphoneOn()
+                        ? new int[] {AudioDeviceInfo.TYPE_BUILTIN_SPEAKER}
+                        : new int[] {AudioDeviceInfo.TYPE_WIRED_HEADSET,
+                                AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+                                AudioDeviceInfo.TYPE_USB_HEADSET,
+                                AudioDeviceInfo.TYPE_BUILTIN_EARPIECE};
+        for (int type : order) {
+            for (AudioDeviceInfo device : devices) {
+                if (device.getType() == type) {
+                    return device;
+                }
+            }
+        }
+        return null;
+    }
+
+    /** Puts the call on `device`: whether the system took it. */
+    @SuppressWarnings("deprecation")
+    private static boolean apply(AudioManager audio, AudioDeviceInfo device) {
+        if (Build.VERSION.SDK_INT >= 31) {
+            return audio.setCommunicationDevice(device);
+        }
+        if (device.getType() == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
+            audio.setSpeakerphoneOn(false);
+            audio.startBluetoothSco();
+            audio.setBluetoothScoOn(true);
+        } else {
+            if (audio.isBluetoothScoOn()) {
+                audio.setBluetoothScoOn(false);
+                audio.stopBluetoothSco();
+            }
+            audio.setSpeakerphoneOn(device.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER);
+        }
+        return true;
     }
 
     private static native void nativeChanged(long key);
