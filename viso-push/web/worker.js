@@ -2,7 +2,7 @@
 // pages, or shown as a notification when none is; opening the notification
 // focuses a page of the app, or opens one at the message's link, and hands it
 // the message, whose link the page goes to. The
-// payload is JSON, `{"notification": {"title", "body"}, "data": {...}}`; any
+// payload is JSON, `{"notification": {"title", "body", "image"}, "data": {...}}`; any
 // other JSON object is all data, and text is the data's `message`.
 (() => {
   // How long a page opened for a notification may take to listen, in ms.
@@ -22,7 +22,7 @@
     return out;
   }
 
-  /** A push's payload as a message: `{ data, title, body }`. */
+  /** A push's payload as a message: `{ data, title, body, image }`. */
   function parse(payload) {
     if (!payload) {
       return { data: {} };
@@ -38,7 +38,13 @@
     }
     if ('notification' in json || 'data' in json) {
       const notification = json.notification || {};
-      return { data: strings(json.data), title: notification.title, body: notification.body };
+      const data = strings(json.data);
+      return {
+        data,
+        title: notification.title,
+        body: notification.body,
+        image: notification.image || data.image,
+      };
     }
     return { data: strings(json) };
   }
@@ -67,10 +73,11 @@
       return;
     }
     const title = message.title || new URL(self.registration.scope).host;
-    await self.registration.showNotification(title, {
-      body: message.body || '',
-      data: { visoPush: message },
-    });
+    const options = { body: message.body || '', data: { visoPush: message } };
+    if (message.image) {
+      options.image = message.image;
+    }
+    await self.registration.showNotification(title, options);
   }
 
   async function open(message) {

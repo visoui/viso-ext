@@ -15,6 +15,9 @@ categories.workspace = true
 [features]
 # The `viso::push` library for `.vs` views.
 dsl = ["dep:viso"]
+# On iOS, the picture a push names, shown in its notification: a
+# notification service extension the app carries, `VisoNotificationService`.
+images = []
 
 [dependencies]
 viso-common.workspace = true
@@ -81,6 +84,10 @@ viso = { workspace = true, features = ["headless", "rasterizer"] }
 schema = "natives.json"
 library = "NATIVES"
 feature = "dsl"
+
+# The extension under `ios/extensions/`, carried only with `images`.
+[package.metadata.viso.extensions]
+VisoNotificationService = { feature = "images" }
 
 # docs.rs documents the `.vs` library too; the facade needs a glyph
 # rasterizer, which an app's defaults bring.

@@ -22,7 +22,9 @@ public final class VisoPushReceiver extends BroadcastReceiver {
             setResultCode(Activity.RESULT_OK);
         }
         Bundle extras = intent.getExtras();
+        // Held while a notification's picture is fetched.
+        PendingResult pending = goAsync();
         VisoPush.received(context.getApplicationContext(),
-                extras == null ? new Bundle() : extras);
+                extras == null ? new Bundle() : extras, pending::finish);
     }
 }

@@ -15,6 +15,9 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.Signature;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -71,6 +74,15 @@ public final class VisoPush {
     private static final String CHANNEL = "dev.viso.push";
     /** The most data-only messages kept for an app that is closed. */
     private static final int KEPT = 32;
+    /** The longest side, in pixels, of a notification's picture. */
+    private static final int PICTURE_SIDE = 1024;
+    /** The most bytes of a notification's picture fetched. */
+    private static final int PICTURE_BYTES = 5 * 1024 * 1024;
+    /**
+     * How long, in seconds, a notification's picture may take: under the ten a broadcast
+     * receiver has.
+     */
+    private static final int PICTURE_TIME = 8;
     /** How long Google Play services and the network may take, in seconds. */
     private static final int PATIENCE = 30;
 
@@ -515,21 +527,24 @@ public final class VisoPush {
     }
 
     /** A message from FCM, from {@link VisoPushReceiver}. */
-    static void received(Context app, Bundle extras) {
+    static void received(Context app, Bundle extras, Runnable done) {
         Bundle message = message(extras);
-        if (call(app, message.getBundle("data"))) {
-            return;
-        }
         boolean notification = message.getString("title") != null
                 || message.getString("body") != null;
-        if (listening && foreground()) {
+        if (call(app, message.getBundle("data"))) {
+            done.run();
+        } else if (listening && foreground()) {
             deliver(message, false);
+            done.run();
         } else if (notification) {
-            show(app, message);
-        } else if (listening) {
-            deliver(message, false);
+            show(app, message, done);
         } else {
-            keep(app, message);
+            if (listening) {
+                deliver(message, false);
+            } else {
+                keep(app, message);
+            }
+            done.run();
         }
     }
 
@@ -575,7 +590,7 @@ public final class VisoPush {
         }
         Bundle message = new Bundle();
         message.putBundle("data", data);
-        for (String field : new String[] {"title", "body", "android_channel_id", "tag"}) {
+        for (String field : new String[] {"title", "body", "android_channel_id", "tag", "image"}) {
             String value = extras.getString("gcm.n." + field);
             if (value == null) {
                 value = extras.getString("gcm.notification." + field);
@@ -605,11 +620,99 @@ public final class VisoPush {
     }
 
     /**
-     * Shows a message's notification; tapping it opens the app with the message, and with its
-     * {@code link} when it has one: a view intent to the launch activity by name, which hands
-     * the link on as any link the app opens.
+     * Shows the message's notification, with the picture it names, the notification's
+     * {@code image} or the data's: fetched off the main thread, and {@code done} run once
+     * it is shown.
      */
-    private static void show(Context app, Bundle message) {
+    private static void show(Context app, Bundle message, Runnable done) {
+        Bundle data = message.getBundle("data");
+        String image = message.getString("image");
+        if (image == null && data != null) {
+            image = data.getString("image");
+        }
+        if (image == null || image.isEmpty()) {
+            show(app, message, (Bitmap) null);
+            done.run();
+            return;
+        }
+        String url = image;
+        new Thread(() -> {
+            try {
+                show(app, message, picture(url));
+            } finally {
+                done.run();
+            }
+        }, "viso-push-image").start();
+    }
+
+    /**
+     * The picture at {@code url}, an {@code https} one, at most {@link #PICTURE_SIDE} pixels a
+     * side; none when it cannot be had in {@link #PICTURE_TIME} seconds or is no picture.
+     */
+    private static Bitmap picture(String url) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(PICTURE_TIME);
+        HttpURLConnection connection = null;
+        try {
+            URL at = new URL(url);
+            if (!"https".equalsIgnoreCase(at.getProtocol())) {
+                return null;
+            }
+            connection = (HttpURLConnection) at.openConnection();
+            connection.setConnectTimeout(PICTURE_TIME * 1000 / 2);
+            connection.setReadTimeout(PICTURE_TIME * 1000 / 2);
+            if (connection.getResponseCode() / 100 != 2) {
+                return null;
+            }
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            try (InputStream in = connection.getInputStream()) {
+                byte[] chunk = new byte[16 * 1024];
+                for (int read; (read = in.read(chunk)) != -1; ) {
+                    bytes.write(chunk, 0, read);
+                    if (bytes.size() > PICTURE_BYTES || System.nanoTime() > deadline) {
+                        return null;
+                    }
+                }
+            }
+            byte[] encoded = bytes.toByteArray();
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(encoded, 0, encoded.length, bounds);
+            int side = Math.max(bounds.outWidth, bounds.outHeight);
+            if (side <= 0) {
+                return null;
+            }
+            BitmapFactory.Options sampled = new BitmapFactory.Options();
+            sampled.inSampleSize = 1;
+            while (side / (sampled.inSampleSize * 2) >= PICTURE_SIDE) {
+                sampled.inSampleSize *= 2;
+            }
+            Bitmap decoded = BitmapFactory.decodeByteArray(encoded, 0, encoded.length, sampled);
+            if (decoded == null) {
+                return null;
+            }
+            float scale = (float) PICTURE_SIDE
+                    / Math.max(decoded.getWidth(), decoded.getHeight());
+            if (scale >= 1) {
+                return decoded;
+            }
+            return Bitmap.createScaledBitmap(decoded,
+                    Math.max(1, Math.round(decoded.getWidth() * scale)),
+                    Math.max(1, Math.round(decoded.getHeight() * scale)), true);
+        } catch (IOException | RuntimeException failed) {
+            return null;
+        } finally {
+            if (connection != null) {
+                connection.disconnect();
+            }
+        }
+    }
+
+    /**
+     * Shows a message's notification, with {@code picture} when there is one; tapping it opens
+     * the app with the message, and with its {@code link} when it has one: a view intent to the
+     * launch activity by name, which hands the link on as any link the app opens.
+     */
+    private static void show(Context app, Bundle message, Bitmap picture) {
         NotificationManager manager = app.getSystemService(NotificationManager.class);
         if (manager == null) {
             return;
@@ -630,6 +733,10 @@ public final class VisoPush {
                 .setContentTitle(message.getString("title"))
                 .setContentText(message.getString("body"))
                 .setAutoCancel(true);
+        if (picture != null) {
+            builder.setLargeIcon(picture).setStyle(new Notification.BigPictureStyle()
+                    .bigPicture(picture).bigLargeIcon((Icon) null));
+        }
         if (open != null) {
             open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             open.putExtra(OPENED, message);

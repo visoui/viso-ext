@@ -106,6 +106,35 @@ page goes to the link when it has the app's origin: a link that differs
 from the page's URL only after `#` reaches the running app as a link, and
 any other link loads that page.
 
+## Pictures
+
+A notification shows the picture its message names, an `https` URL: the
+data's `image`, or FCM's `notification.image`.
+
+```json
+{"aps": {"alert": {"title": "Ann", "body": "Look"}, "mutable-content": 1},
+ "image": "https://example.com/beach.jpg"}
+```
+
+- **iOS** needs the `images` feature, which puts a notification service
+  extension, `VisoNotificationService`, in the app. The system runs it on
+  a push with `"mutable-content": 1`; it downloads the picture and attaches
+  it, and the notification shows without it when the download fails or
+  runs out of time. FCM's `fcm_options.image` works too. A device build
+  signs the extension with a provisioning profile of
+  `<app id>.VisoNotificationService`, named in `[package.ios]
+  extension_profiles`.
+
+  ```toml
+  viso-push = { version = "0.1", features = ["images"] }
+  ```
+
+- **Android** fetches the picture itself before showing the notification,
+  at most 5 MB within 8 seconds, and shows it expanded.
+- **Web**: the notification's `image`, where the browser shows one
+  (Chrome).
+- **macOS** shows none.
+
 Showing notifications needs the user's permission, which
 `viso-local-notification` asks for (the web asks when subscribing).
 
@@ -158,7 +187,7 @@ into the app.
 - **Web**: a Viso web bundle's service worker (`sw.js`, which its page
   registers) runs `SERVICE_WORKER`; elsewhere the page's worker
   `importScripts` a file holding it. Pushes carry JSON:
-  `{"notification": {"title": "…", "body": "…"}, "data": {"key": "value"}}`.
+  `{"notification": {"title": "…", "body": "…", "image": "https://…"}, "data": {"key": "value"}}`.
 
 ## Installation
 

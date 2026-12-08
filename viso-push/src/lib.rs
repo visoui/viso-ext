@@ -35,6 +35,18 @@
 //! to the application delegate's URL method, Android opens the app with a
 //! view intent of the link, and the web goes to it.
 //!
+//! A notification shows the picture the message names, an `https` URL:
+//! its data's `image`, or FCM's `notification.image` (`fcm_options.image`
+//! in the APNs payload FCM sends). On iOS that takes the `images` feature,
+//! which puts a notification service extension, `VisoNotificationService`,
+//! in the app; the system runs it on a push whose `aps` has
+//! `"mutable-content": 1`, and it attaches the picture. A device build
+//! signs it with a provisioning profile of `<app id>.VisoNotificationService`,
+//! named in `[package.ios] extension_profiles`. Android's receiver fetches
+//! the picture itself, at most 5 MB within 8 seconds, and the web's
+//! notification shows it where the browser does (Chrome). macOS shows
+//! none.
+//!
 //! Showing notifications needs the user's permission, which
 //! `viso-local-notification` asks for; the token does not, except on the
 //! web, where subscribing asks.
@@ -74,7 +86,7 @@
 //!   shows each push's notification when no page of the app is visible and
 //!   hands the push to the pages otherwise; the token is the subscription
 //!   for the server's VAPID key. The payload is JSON:
-//!   `{"notification": {"title", "body"}, "data": {…}}`.
+//!   `{"notification": {"title", "body", "image"}, "data": {…}}`.
 //! - **Windows.** WNS needs a packaged app with an identity registered in
 //!   the Partner Center, which a Viso app is not: unsupported.
 
