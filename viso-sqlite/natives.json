@@ -1,0 +1,25 @@
+{
+  "format": "viso-natives",
+  "version": 1,
+  "libraries": [
+    {"path":"viso::sqlite","version":1,"derives":[],"session":null,
+      "functions": [
+        {"name":"open","kind":"task","params":[{"name":"name","ty":"String"},{"name":"migrations","ty":{"List":"String"}}],"ret":{"Result":["Unit","String"]},"capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false},
+        {"name":"close","kind":"action","params":[{"name":"name","ty":"String"}],"ret":"Unit","capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false},
+        {"name":"execute","kind":"task","params":[{"name":"name","ty":"String"},{"name":"sql","ty":"String"},{"name":"params","ty":{"List":{"Enum":"viso::sqlite::Value"}}}],"ret":{"Result":["I64","String"]},"capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false},
+        {"name":"insert","kind":"task","params":[{"name":"name","ty":"String"},{"name":"sql","ty":"String"},{"name":"params","ty":{"List":{"Enum":"viso::sqlite::Value"}}}],"ret":{"Result":["I64","String"]},"capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false},
+        {"name":"execute_many","kind":"task","params":[{"name":"name","ty":"String"},{"name":"sql","ty":"String"},{"name":"rows","ty":{"List":{"List":{"Enum":"viso::sqlite::Value"}}}}],"ret":{"Result":["I64","String"]},"capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false},
+        {"name":"query","kind":"task","params":[{"name":"name","ty":"String"},{"name":"sql","ty":"String"},{"name":"params","ty":{"List":{"Enum":"viso::sqlite::Value"}}}],"ret":{"Result":[{"List":{"Value":"viso::sqlite::Row"}},"String"]},"capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false},
+        {"name":"query_one","kind":"task","params":[{"name":"name","ty":"String"},{"name":"sql","ty":"String"},{"name":"params","ty":{"List":{"Enum":"viso::sqlite::Value"}}}],"ret":{"Result":[{"Option":{"Value":"viso::sqlite::Row"}},"String"]},"capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false},
+        {"name":"text","kind":"fn","params":[{"name":"row","ty":{"Value":"viso::sqlite::Row"}},{"name":"index","ty":"I64"}],"ret":"String","capabilities":[],"thread":"any","deterministic":true,"pure":true,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"cross_platform","presentation":false,"debug_draw":false},
+        {"name":"int","kind":"fn","params":[{"name":"row","ty":{"Value":"viso::sqlite::Row"}},{"name":"index","ty":"I64"}],"ret":"I64","capabilities":[],"thread":"any","deterministic":true,"pure":true,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"cross_platform","presentation":false,"debug_draw":false},
+        {"name":"real","kind":"fn","params":[{"name":"row","ty":{"Value":"viso::sqlite::Row"}},{"name":"index","ty":"I64"}],"ret":"F64","capabilities":[],"thread":"any","deterministic":true,"pure":true,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"cross_platform","presentation":false,"debug_draw":false},
+        {"name":"is_null","kind":"fn","params":[{"name":"row","ty":{"Value":"viso::sqlite::Row"}},{"name":"index","ty":"I64"}],"ret":"Bool","capabilities":[],"thread":"any","deterministic":true,"pure":true,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"cross_platform","presentation":false,"debug_draw":false}
+      ],
+      "types": [
+        {"name":"Value","variants":["null","int","real","text"],"ownership":"shared","thread":"any","value":false,"fields":[],"payloads":[{"named":false,"fields":[]},{"named":false,"fields":[{"name":"0","ty":"I64"}]},{"named":false,"fields":[{"name":"0","ty":"F64"}]},{"named":false,"fields":[{"name":"0","ty":"String"}]}], "methods": []},
+        {"name":"Row","variants":[],"ownership":"shared","thread":"any","value":true,"fields":[{"name":"values","ty":{"List":{"Enum":"viso::sqlite::Value"}}}], "methods": []}
+      ]
+    }
+  ]
+}

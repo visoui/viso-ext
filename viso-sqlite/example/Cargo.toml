@@ -1,0 +1,18 @@
+[package]
+name = "viso-sqlite-example"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# A list of notes kept in an SQLite file under the app's data folder, which
+# the view opens, migrates, writes and reads with no Rust of its own.
+[dependencies]
+viso = { path = "../../../viso/crates/viso" }
+viso-sqlite = { path = "..", features = ["dsl"] }
+
+# An app of its own, outside the extensions' workspace.
+[workspace]
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

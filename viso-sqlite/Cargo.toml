@@ -1,0 +1,40 @@
+[package]
+name = "viso-sqlite"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/viso-sqlite"
+readme = "README.md"
+description = "A local SQLite database for Viso apps: one connection per file on a thread of its own, migrations by user_version, typed rows and transactions (rusqlite)"
+keywords = ["viso", "sqlite", "database", "rusqlite", "storage"]
+categories = ["database", "api-bindings"]
+
+[features]
+# The `viso::sqlite` library for `.vs` views.
+dsl = ["dep:viso"]
+
+[dependencies]
+viso-common.workspace = true
+viso = { workspace = true, optional = true }
+
+# SQLite itself, compiled into the app, and where the app keeps its data.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rusqlite.workspace = true
+viso-dir = { path = "../viso-dir", version = "0.1.0" }
+
+[dev-dependencies]
+# The library's tests drive a `.vs` view headless; the glyph rasterizer is
+# what an app's defaults would bring.
+viso = { workspace = true, features = ["headless", "rasterizer"] }
+
+# The `.vs` library, described to tools in `natives.json`.
+[package.metadata.viso.natives]
+schema = "natives.json"
+library = "NATIVES"
+feature = "dsl"
+
+[package.metadata.docs.rs]
+features = ["dsl", "viso/rasterizer"]

@@ -40,6 +40,7 @@ members = [
     "viso-secure-storage",
     "viso-sensors",
     "viso-share",
+    "viso-sqlite",
     "viso-tiles",
     "viso-updater",
     "viso-video",
@@ -115,6 +116,9 @@ objc2-event-kit = { version = "0.3.2", default-features = false, features = [ "s
 
 # Android
 android-build = "0.1.4"
+
+# SQLite, built from its C sources into each app, for viso-sqlite.
+rusqlite = { version = "0.43", default-features = false, features = ["bundled", "cache"] }
 
 # QUIC and TLS, for viso-net's WebTransport and viso-rtc's TURN.
 bytes = "1.11"

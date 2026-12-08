@@ -1,0 +1,5 @@
+[package]
+name = "notes"
+display_name = "Notes"
+bundle_id = "dev.viso.examples.notes"
+version = "0.1.0"

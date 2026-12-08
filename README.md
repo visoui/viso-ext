@@ -30,6 +30,7 @@ Platforms: **mac** macOS · **iOS** · **And** Android · **Win** Windows ·
 | [`viso-push`](viso-push) | Push notifications over APNs, FCM and Web Push | mac · iOS · And · Web |
 | [`viso-iap`](viso-iap) | In-app purchases: products, purchases, transactions, restores and subscription status, the proof handed to the app's server (StoreKit 2, Play Billing) | mac · iOS · And |
 | [`viso-calendar`](viso-calendar) | The user's calendars and reminders: read, add, change and remove events (repeating ones too) and reminders (EventKit, CalendarContract) | mac · iOS · And |
+| [`viso-sqlite`](viso-sqlite) | A local SQLite database: one connection per file on a thread of its own, migrations by `user_version`, typed rows, transactions (rusqlite) | mac · iOS · And · Win · Lin |
 
 ### Media and devices
 
