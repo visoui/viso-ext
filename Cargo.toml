@@ -36,6 +36,7 @@ members = [
     "viso-sensors",
     "viso-share",
     "viso-tiles",
+    "viso-updater",
     "viso-video",
     "viso-xr-remote"
 ]
@@ -137,6 +138,10 @@ hmac = "0.13"
 p256 = { version = "0.14", default-features = false }
 sha1 = "0.11"
 sha2 = "0.11"
+# A self-updating app's check of what it downloads: the Ed25519 signature
+# its feed carries, and the archive it unpacks.
+ed25519-dalek = { version = "3", default-features = false }
+flate2 = "1"
 
 # LiveKit rooms over viso-rtc: the signaling's protobuf messages, and JSON for
 # its candidates and access tokens.

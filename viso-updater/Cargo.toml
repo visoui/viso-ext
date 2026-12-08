@@ -1,0 +1,43 @@
+[package]
+name = "viso-updater"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/viso-updater"
+readme = "README.md"
+description = "Self-updates for Viso desktop apps: a signed feed checked, its package downloaded and verified, and the app replaced where it is installed"
+keywords = ["viso", "update", "updater", "autoupdate", "desktop"]
+categories.workspace = true
+
+[features]
+# The `viso::updater` library for `.vs` views.
+dsl = ["dep:viso"]
+
+[dependencies]
+viso-common.workspace = true
+# The feed and the package, over the platform's own HTTP stack.
+viso-net = { workspace = true, default-features = false }
+serde_json.workspace = true
+# What the feed signs, checked against the key the app was built with.
+ed25519-dalek.workspace = true
+sha2.workspace = true
+# The zip a Windows app and the tar.gz a Linux app update from.
+flate2.workspace = true
+viso = { workspace = true, optional = true }
+
+[dev-dependencies]
+# The library's tests drive a `.vs` view headless; the glyph rasterizer is
+# what an app's defaults would bring.
+viso = { workspace = true, features = ["headless", "rasterizer"] }
+
+# The `.vs` library, described to tools in `natives.json`.
+[package.metadata.viso.natives]
+schema = "natives.json"
+library = "NATIVES"
+feature = "dsl"
+
+[package.metadata.docs.rs]
+features = ["dsl", "viso/rasterizer"]

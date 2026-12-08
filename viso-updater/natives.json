@@ -1,0 +1,20 @@
+{
+  "format": "viso-natives",
+  "version": 1,
+  "libraries": [
+    {"path":"viso::updater","version":1,"derives":[],"session":null,
+      "functions": [
+        {"name":"check","kind":"task","params":[],"ret":{"Result":[{"Value":"viso::updater::UpdateInfo"},"String"]},"capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false},
+        {"name":"install","kind":"task","params":[],"ret":{"Result":["String","String"]},"capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false},
+        {"name":"next_progress","kind":"task","params":[{"name":"seen","ty":"I64"}],"ret":{"Value":"viso::updater::UpdateProgress"},"capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false},
+        {"name":"restart","kind":"action","params":[],"ret":"Unit","capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false},
+        {"name":"version","kind":"fn","params":[],"ret":"String","capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false},
+        {"name":"supported","kind":"fn","params":[],"ret":"Bool","capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false}
+      ],
+      "types": [
+        {"name":"UpdateInfo","variants":[],"ownership":"shared","thread":"any","value":true,"fields":[{"name":"available","ty":"Bool"},{"name":"version","ty":"String"},{"name":"notes","ty":"String"},{"name":"size","ty":"I64"}], "methods": []},
+        {"name":"UpdateProgress","variants":[],"ownership":"shared","thread":"any","value":true,"fields":[{"name":"number","ty":"I64"},{"name":"received","ty":"I64"},{"name":"total","ty":"I64"}], "methods": []}
+      ]
+    }
+  ]
+}
