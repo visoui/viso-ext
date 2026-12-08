@@ -1,0 +1,57 @@
+[package]
+name = "viso-crash"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/viso-crash"
+readme = "README.md"
+description = "Crash reports for Viso apps: panics and native crashes written as reports and minidumps, sent at the next launch"
+keywords = ["viso", "crash", "minidump", "panic", "reporting"]
+categories.workspace = true
+
+[features]
+# The last lines the `log` crate logged, kept with each report.
+log = ["dep:log"]
+# The `viso::crash` library for `.vs` views.
+dsl = ["dep:viso"]
+
+[dependencies]
+viso-dir = { path = "../viso-dir", version = "0.1.0" }
+# A report is sent with its minidump as multipart, as Breakpad, Crashpad
+# and Sentry servers take them.
+viso-net = { workspace = true, default-features = false }
+serde_json.workspace = true
+log = { workspace = true, optional = true, features = ["std"] }
+viso = { workspace = true, optional = true }
+
+# A native crash is caught in the app and written by a monitor process:
+# the app's own program started again.
+[target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
+crash-handler.workspace = true
+minidumper.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+# The library's tests drive a `.vs` view headless; the glyph rasterizer is
+# what an app's defaults would bring.
+viso = { workspace = true, features = ["headless", "rasterizer"] }
+
+# A crash is a process's end, so the tests run each in a child process the
+# test's own main starts.
+[[test]]
+name = "crash"
+harness = false
+
+# The `.vs` library, described to tools in `natives.json`.
+[package.metadata.viso.natives]
+schema = "natives.json"
+library = "NATIVES"
+feature = "dsl"
+
+[package.metadata.docs.rs]
+features = ["dsl", "log", "viso/rasterizer"]

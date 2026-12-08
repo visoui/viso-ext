@@ -14,6 +14,7 @@ members = [
     "viso-camera",
     "viso-common",
     "viso-connectivity",
+    "viso-crash",
     "viso-device",
     "viso-dir",
     "viso-file-picker",
@@ -142,6 +143,9 @@ sha2 = "0.11"
 # its feed carries, and the archive it unpacks.
 ed25519-dalek = { version = "3", default-features = false }
 flate2 = "1"
+# Native crashes caught and written as minidumps by a monitor process.
+crash-handler = "0.8"
+minidumper = "0.11"
 
 # LiveKit rooms over viso-rtc: the signaling's protobuf messages, and JSON for
 # its candidates and access tokens.
