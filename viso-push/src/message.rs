@@ -5,7 +5,8 @@
 /// The data is the payload's own key-value pairs, as the server sent them;
 /// the notification is what the system showed (or shows) for it, if
 /// anything. A message the user opened by tapping its notification comes
-/// with [`is_opened`](Self::is_opened) set.
+/// with [`is_opened`](Self::is_opened) set; one whose data has a
+/// [`link`](Self::link) also opens the app with that link.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Message {
     data: Vec<(String, String)>,
@@ -60,6 +61,21 @@ impl Message {
     /// The notification's text, if the message has one.
     pub fn body(&self) -> Option<&str> {
         self.body.as_deref()
+    }
+
+    /// The link the message opens: its data's `link`, such as
+    /// `myapp://chat/42` or a universal link, when not empty.
+    ///
+    /// Opening the message's notification opens the app with the link, as
+    /// any link of a scheme or host it declares does: it reaches
+    /// `Application::on_open_url` (and `on open_url` in `.vs`), on a cold
+    /// launch as while the app runs, and the message still comes to
+    /// [`Push::messages`](crate::Push::messages) as opened. On the web the
+    /// page goes to the link when it is of the app's own origin; one that
+    /// differs from the page's URL only in its `#` fragment reaches the
+    /// app as a link, any other loads that page.
+    pub fn link(&self) -> Option<&str> {
+        self.get("link").filter(|link| !link.is_empty())
     }
 
     /// Whether the message shows the user a notification.
@@ -123,5 +139,9 @@ mod tests {
         assert_eq!(message.body(), None);
         assert!(message.has_notification());
         assert!(message.is_opened());
+        assert_eq!(message.link(), None);
+        assert_eq!(Message::new().with("link", "").link(), None);
+        let linked = Message::new().with("link", "myapp://chat/42");
+        assert_eq!(linked.link(), Some("myapp://chat/42"));
     }
 }

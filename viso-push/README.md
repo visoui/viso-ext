@@ -40,6 +40,25 @@ message pushed while the app is in the foreground, and the one the user
 opens from its notification; it starts with those that came before the app
 asked. `Push::mock` answers from a script and delivers what a test pushes.
 
+## Links
+
+A message whose data has a `link` (`myapp://chat/42`, or a universal link
+of a host the app declares) opens the app with it when the user taps its
+notification: the link reaches `Application::on_open_url`, and `on
+open_url` in `.vs`, like any other link the app opens, on a cold launch
+and while it runs. So pushes, web links and other apps share one router.
+The message still comes to `messages()`, opened. Messages without a link
+behave as before.
+
+```json
+{"aps": {"alert": {"title": "Ann", "body": "Lunch?"}}, "link": "myapp://chat/42"}
+```
+
+On Android the link goes in the FCM message's `data`. On the web the
+page goes to the link when it has the app's origin: a link that differs
+from the page's URL only after `#` reaches the running app as a link, and
+any other link loads that page.
+
 Showing notifications needs the user's permission, which
 `viso-local-notification` asks for (the web asks when subscribing).
 

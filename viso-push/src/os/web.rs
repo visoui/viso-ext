@@ -6,7 +6,8 @@
 //! [`crate::SERVICE_WORKER`]: it posts each to the visible pages, or shows
 //! its notification and, once opened, posts it to a page of the app. Each
 //! page listens from its first `Push` on, and tells the worker so, which
-//! hands it a message opened before the page could listen.
+//! hands it a message opened before the page could listen. An opened
+//! message's link of the app's origin is where the page goes.
 
 use std::cell::Cell;
 
@@ -238,7 +239,33 @@ fn received(event: MessageEvent) {
     }
     message.set_title(field("title"));
     message.set_body(field("body"));
+    let link = message
+        .link()
+        .filter(|_| message.is_opened())
+        .map(str::to_owned);
     SYSTEM.deliver(message);
+    if let Some(link) = link {
+        follow(&link);
+    }
+}
+
+/// Go to `link`, the link of a message the user opened, when it is a page
+/// of the app's own origin other than this one: one that differs only in
+/// its fragment reaches the app as a link it opens, any other loads.
+fn follow(link: &str) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let location = window.location();
+    let (Ok(here), Ok(origin)) = (location.href(), location.origin()) else {
+        return;
+    };
+    let Ok(url) = web_sys::Url::new_with_base(link, &here) else {
+        return;
+    };
+    if url.origin() == origin && url.href() != here {
+        let _ = location.assign(&url.href());
+    }
 }
 
 /// A browser error as a service error.

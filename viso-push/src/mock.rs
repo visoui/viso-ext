@@ -23,11 +23,13 @@ pub enum Call {
 struct State {
     calls: Vec<Call>,
     answers: VecDeque<ServiceResult<String>>,
+    links: Vec<String>,
 }
 
 /// Records every call, answers registrations from a script (a token
 /// `"mock-token"` once the script runs out), and delivers the messages a
-/// test pushes with [`deliver`](Self::deliver).
+/// test pushes with [`deliver`](Self::deliver), opening the link of each
+/// one delivered opened as the platform would.
 ///
 /// Clones share one state: a test keeps a clone to see what the code under
 /// test did with the [`Push`](crate::Push) it was given.
@@ -52,9 +54,23 @@ impl Mock {
         self.state.borrow_mut().answers.push_back(answer);
     }
 
-    /// Push `message` to the app, as the service would.
+    /// Push `message` to the app, as the service would; one delivered
+    /// [opened](Message::opened) with a [link](Message::link) opens it,
+    /// as [`opened_links`](Self::opened_links) records.
     pub fn deliver(&self, message: Message) {
+        if message.is_opened()
+            && let Some(link) = message.link()
+        {
+            self.state.borrow_mut().links.push(link.to_owned());
+        }
         self.feed.deliver(message);
+    }
+
+    /// The links the app was opened with for the messages delivered
+    /// opened, oldest first: what the platform hands to
+    /// `Application::on_open_url`.
+    pub fn opened_links(&self) -> Vec<String> {
+        self.state.borrow().links.clone()
     }
 
     pub(crate) fn register(&self, config: &Config) -> Reply<String> {
@@ -125,5 +141,30 @@ mod tests {
             Some("2".into())
         );
         assert_eq!(mock.calls(), [Call::Messages]);
+    }
+
+    #[test]
+    fn an_opened_message_opens_its_link() {
+        let mock = Mock::new();
+        let push = Push::mock(&mock);
+        let mut messages = push.messages();
+        // Shown while the app runs: no one opened it yet.
+        mock.deliver(Message::new().with("link", "myapp://chat/1"));
+        mock.deliver(Message::new().with("link", "myapp://chat/2").opened(true));
+        // Opened, with nothing to open.
+        mock.deliver(Message::new().with("chat", "3").opened(true));
+        assert_eq!(mock.opened_links(), ["myapp://chat/2"]);
+        // Each still comes to the stream.
+        let links: Vec<_> = std::iter::from_fn(|| messages.try_next())
+            .map(|m| (m.link().map(str::to_owned), m.is_opened()))
+            .collect();
+        assert_eq!(
+            links,
+            [
+                (Some("myapp://chat/1".into()), false),
+                (Some("myapp://chat/2".into()), true),
+                (None, true)
+            ]
+        );
     }
 }

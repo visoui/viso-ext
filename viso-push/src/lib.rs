@@ -23,6 +23,14 @@
 //! with [`Reply::try_take`]. [`Messages`] is a stream read the same ways.
 //! [`Push::mock`] answers from a script and delivers what a test pushes.
 //!
+//! A message whose data has a `link` ([`Message::link`]) opens the app
+//! with it when the user opens its notification, as any link of a scheme
+//! or host the app declares does: it reaches `Application::on_open_url`
+//! (and `on open_url` in `.vs`), on a cold launch as while the app runs,
+//! so pushes and links share the app's routing. Apple platforms hand it
+//! to the application delegate's URL method, Android opens the app with a
+//! view intent of the link, and the web goes to it.
+//!
 //! Showing notifications needs the user's permission, which
 //! `viso-local-notification` asks for; the token does not, except on the
 //! web, where subscribing asks.

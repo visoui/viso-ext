@@ -15,6 +15,7 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.Signature;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -603,7 +604,11 @@ public final class VisoPush {
                 opened);
     }
 
-    /** Shows a message's notification; tapping it opens the app with the message. */
+    /**
+     * Shows a message's notification; tapping it opens the app with the message, and with its
+     * {@code link} when it has one: a view intent to the launch activity by name, which hands
+     * the link on as any link the app opens.
+     */
     private static void show(Context app, Bundle message) {
         NotificationManager manager = app.getSystemService(NotificationManager.class);
         if (manager == null) {
@@ -628,6 +633,12 @@ public final class VisoPush {
         if (open != null) {
             open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             open.putExtra(OPENED, message);
+            Bundle data = message.getBundle("data");
+            String link = data == null ? null : data.getString("link");
+            if (link != null && !link.isEmpty()) {
+                open.setAction(Intent.ACTION_VIEW).setData(Uri.parse(link));
+                open.removeCategory(Intent.CATEGORY_LAUNCHER);
+            }
             builder.setContentIntent(PendingIntent.getActivity(app, id, open,
                     PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
         }

@@ -1,6 +1,7 @@
 // viso-push: the service worker's half. A push is handed to the app's visible
 // pages, or shown as a notification when none is; opening the notification
-// focuses a page of the app, or opens one, and hands it the message. The
+// focuses a page of the app, or opens one at the message's link, and hands it
+// the message, whose link the page goes to. The
 // payload is JSON, `{"notification": {"title", "body"}, "data": {...}}`; any
 // other JSON object is all data, and text is the data's `message`.
 (() => {
@@ -42,6 +43,20 @@
     return { data: strings(json) };
   }
 
+  /** The message's `link`, when it is a page of the app's origin; else none. */
+  function linked(message) {
+    const link = message.data && message.data.link;
+    if (!link) {
+      return null;
+    }
+    try {
+      const url = new URL(link, self.registration.scope);
+      return url.origin === self.location.origin ? url.href : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   const pages = () => self.clients.matchAll({ type: 'window', includeUncontrolled: true });
 
   async function push(event) {
@@ -75,7 +90,7 @@
     await new Promise((resolve) => {
       const timer = setTimeout(resolve, PATIENCE);
       waiting.push({ message, done: () => (clearTimeout(timer), resolve()) });
-      self.clients.openWindow(self.registration.scope).catch(resolve);
+      self.clients.openWindow(linked(message) || self.registration.scope).catch(resolve);
     });
   }
 

@@ -20,7 +20,7 @@ use block2::DynBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Imp, NSObject, NSObjectProtocol, ProtocolObject, Sel};
 use objc2::{AnyThread, ClassType, MainThreadMarker, define_class, ffi, msg_send, sel};
-use objc2_foundation::{NSArray, NSBundle, NSData, NSDictionary, NSError, NSString};
+use objc2_foundation::{NSArray, NSBundle, NSData, NSDictionary, NSError, NSString, NSURL};
 use objc2_user_notifications::{
     UNNotification, UNNotificationDismissActionIdentifier, UNNotificationPresentationOptions,
     UNNotificationResponse, UNPushNotificationTrigger, UNUserNotificationCenter,
@@ -505,7 +505,12 @@ unsafe extern "C-unwind" fn did_respond(
         let notification = response.notification();
         if !dismissed && is_push(&notification) {
             let info = notification.request().content().userInfo();
-            SYSTEM.deliver(message(&info, true));
+            let message = message(&info, true);
+            let link = message.link().map(str::to_owned);
+            SYSTEM.deliver(message);
+            if let Some(link) = link {
+                open_link(&link);
+            }
         }
     });
     match previous3(&RESPONDED) {
@@ -517,6 +522,51 @@ unsafe extern "C-unwind" fn did_respond(
                 completion.call(());
             }
         }
+    }
+}
+
+/// Open the app with `link`, as the system opens it with a link of a scheme
+/// or host it declares: through the application delegate's method for one
+/// (`application:openURLs:` in AppKit, `application:openURL:options:` in
+/// UIKit), which Viso's delegate hands on as the app's link. A delegate
+/// without the method takes no links, and is left alone. On the main
+/// thread.
+fn open_link(link: &str) {
+    let Some(app) = application() else {
+        return;
+    };
+    let Some(url) = NSURL::URLWithString(&NSString::from_str(link)) else {
+        return;
+    };
+    // SAFETY: the application's own accessor, on the main thread.
+    let delegate: *mut AnyObject = unsafe { msg_send![app, delegate] };
+    // SAFETY: the application's delegate, alive while the application is.
+    let Some(delegate) = (unsafe { delegate.as_ref() }) else {
+        return;
+    };
+    #[cfg(target_os = "macos")]
+    let method = sel!(application:openURLs:);
+    #[cfg(not(target_os = "macos"))]
+    let method = sel!(application:openURL:options:);
+    // SAFETY: NSObject's query, which every delegate answers.
+    let takes: bool = unsafe { msg_send![delegate, respondsToSelector: method] };
+    if !takes {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let urls = NSArray::from_retained_slice(&[url]);
+        // SAFETY: NSApplicationDelegate's method, with the application and
+        // the URLs it takes.
+        let _: () = unsafe { msg_send![delegate, application: app, openURLs: &*urls] };
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let options = NSDictionary::<NSString, AnyObject>::new();
+        // SAFETY: UIApplicationDelegate's method, with the application, the
+        // URL and its (empty) options.
+        let _: bool =
+            unsafe { msg_send![delegate, application: app, openURL: &*url, options: &*options] };
     }
 }
 

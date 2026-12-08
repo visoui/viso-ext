@@ -28,6 +28,7 @@ objc2-foundation = { workspace = true, features = [
     "NSError",
     "NSObject",
     "NSString",
+    "NSURL",
 ] }
 objc2-user-notifications = { workspace = true, features = [
     "block2",
@@ -53,6 +54,7 @@ js-sys = "0.3"
 web-sys = { version = "0.3", features = [
     "EventTarget",
     "MessageEvent",
+    "Location",
     "Navigator",
     "PushManager",
     "PushSubscriptionOptions",
@@ -60,5 +62,6 @@ web-sys = { version = "0.3", features = [
     "ServiceWorker",
     "ServiceWorkerContainer",
     "ServiceWorkerRegistration",
+    "Url",
     "Window",
 ] }
