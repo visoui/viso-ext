@@ -29,6 +29,7 @@ Platforms: **mac** macOS · **iOS** · **And** Android · **Win** Windows ·
 | [`viso-background`](viso-background) | Background tasks the OS runs while the app is suspended or closed | iOS · And · mac · Web |
 | [`viso-push`](viso-push) | Push notifications over APNs, FCM and Web Push | mac · iOS · And · Web |
 | [`viso-iap`](viso-iap) | In-app purchases: products, purchases, transactions, restores and subscription status, the proof handed to the app's server (StoreKit 2, Play Billing) | mac · iOS · And |
+| [`viso-calendar`](viso-calendar) | The user's calendars and reminders: read, add, change and remove events (repeating ones too) and reminders (EventKit, CalendarContract) | mac · iOS · And |
 
 ### Media and devices
 

@@ -1,0 +1,18 @@
+[package]
+name = "viso-calendar-example"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# The user's events of the coming week and their open reminders, with
+# buttons that add one of each.
+[dependencies]
+viso = { path = "../../../viso/crates/viso" }
+viso-calendar = { path = "..", features = ["dsl"] }
+
+# An app of its own, outside the extensions' workspace.
+[workspace]
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

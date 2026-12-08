@@ -10,6 +10,7 @@ members = [
     "viso-battery",
     "viso-ble",
     "viso-brightness",
+    "viso-calendar",
     "viso-call",
     "viso-camera",
     "viso-common",
@@ -109,6 +110,7 @@ objc2-metric-kit = { version = "0.3.2", default-features = false, features = [ "
 objc2-vision = { version = "0.3.2", default-features = false, features = [ "std", ] }
 objc2-core-video = { version = "0.3.2", default-features = false, features = [ "std", ] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = [ "std", ] }
+objc2-event-kit = { version = "0.3.2", default-features = false, features = [ "std", ] }
 
 # Android
 android-build = "0.1.4"

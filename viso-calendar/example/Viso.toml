@@ -1,0 +1,6 @@
+[package]
+name = "agenda"
+
+[package.permissions]
+calendars = "Shows and adds your events"
+reminders = "Shows and adds your reminders"

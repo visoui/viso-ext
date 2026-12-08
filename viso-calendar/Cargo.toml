@@ -1,0 +1,79 @@
+[package]
+name = "viso-calendar"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/viso-calendar"
+readme = "README.md"
+description = "Calendars and reminders for Viso apps: read, add, change and remove the user's events and reminders (EventKit, CalendarContract)"
+keywords = ["viso", "calendar", "events", "reminders", "eventkit"]
+categories.workspace = true
+
+[features]
+# The `viso::calendar` library for `.vs` views.
+dsl = ["dep:viso"]
+
+[dependencies]
+viso-common.workspace = true
+viso = { workspace = true, optional = true }
+
+# EventKit.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+block2.workspace = true
+objc2.workspace = true
+objc2-foundation = { workspace = true, features = [
+    "block2",
+    "NSArray",
+    "NSCalendar",
+    "NSDate",
+    "NSEnumerator",
+    "NSError",
+    "NSObject",
+    "NSPredicate",
+    "NSString",
+    "NSTimeZone",
+    "NSURL",
+] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGColor"] }
+objc2-event-kit = { workspace = true, features = [
+    "block2",
+    "objc2-core-graphics",
+    "EKAlarm",
+    "EKCalendar",
+    "EKCalendarItem",
+    "EKEvent",
+    "EKEventStore",
+    "EKObject",
+    "EKRecurrenceDayOfWeek",
+    "EKRecurrenceEnd",
+    "EKRecurrenceRule",
+    "EKReminder",
+    "EKSource",
+    "EKTypes",
+] }
+
+# CalendarContract, through the crate's Java, which the app's APK carries;
+# reached through the framework's context from `viso-android-env`.
+[target.'cfg(target_os = "android")'.dependencies]
+jni-sys.workspace = true
+# What the Java half answers comes as JSON.
+serde_json.workspace = true
+viso-android-env.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+# The library's tests drive a `.vs` view headless; the glyph rasterizer is
+# what an app's defaults would bring.
+viso = { workspace = true, features = ["headless", "rasterizer"] }
+
+# The `.vs` library, described to tools in `natives.json`.
+[package.metadata.viso.natives]
+schema = "natives.json"
+library = "NATIVES"
+feature = "dsl"
+
+[package.metadata.docs.rs]
+features = ["dsl", "viso/rasterizer"]
