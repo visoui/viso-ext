@@ -33,6 +33,7 @@ members = [
     "viso-push",
     "viso-pty",
     "viso-rtc",
+    "viso-scanner",
     "viso-screen-capture",
     "viso-secure-storage",
     "viso-sensors",
@@ -71,6 +72,7 @@ viso-handle = { version = "0.1.0", path = "../viso/crates/handle" }
 viso-math = { version = "0.1.0", path = "../viso/crates/math" }
 viso-media = { version = "0.1.0", path = "../viso/crates/media" }
 viso-render = { version = "0.1.0", path = "../viso/crates/render" }
+viso-image = { version = "0.1.0", path = "../viso/crates/image" }
 # The facade, for a plugin's `.vs` library (its `dsl` feature): without its
 # defaults, which the app chooses.
 viso = { version = "0.1.0", path = "../viso/crates/viso", default-features = false }
@@ -104,6 +106,9 @@ objc2-user-notifications = { version = "0.3.2", default-features = false, featur
 objc2-call-kit = { version = "0.3.2", default-features = false, features = [ "std", ] }
 objc2-push-kit = { version = "0.3.2", default-features = false, features = [ "std", ] }
 objc2-metric-kit = { version = "0.3.2", default-features = false, features = [ "std", ] }
+objc2-vision = { version = "0.3.2", default-features = false, features = [ "std", ] }
+objc2-core-video = { version = "0.3.2", default-features = false, features = [ "std", ] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = [ "std", ] }
 
 # Android
 android-build = "0.1.4"
@@ -145,6 +150,9 @@ sha2 = "0.11"
 # its feed carries, and the archive it unpacks.
 ed25519-dalek = { version = "3", default-features = false }
 flate2 = "1"
+# Barcodes and QR codes read in pure Rust, a port of ZXing, where the
+# platform reads none.
+rxing = { version = "0.9.4", default-features = false }
 # Native crashes caught and written as minidumps by a monitor process.
 crash-handler = "0.8"
 minidumper = "0.11"

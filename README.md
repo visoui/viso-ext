@@ -35,6 +35,7 @@ Platforms: **mac** macOS · **iOS** · **And** Android · **Win** Windows ·
 | Crate | What it does | Platforms |
 |---|---|---|
 | [`viso-camera`](viso-camera) | The camera provider behind Viso's `CameraView` | mac · iOS · And · Win · Lin · Web |
+| [`viso-scanner`](viso-scanner) | Barcodes and QR codes read from the camera or an image: format, text, corners; a `CodeScanner` with a viewfinder and outlines (Vision, rxing) | mac · iOS · And · Win · Lin · Web |
 | [`viso-audio`](viso-audio) | Audio devices, realtime streams, a mixer for sounds and music, recording | mac · iOS · And · Win · Lin · Web |
 | [`viso-ble`](viso-ble) | Bluetooth Low Energy central: scan, connect, GATT | mac · iOS · And · Win · Lin |
 | [`viso-geolocator`](viso-geolocator) | A position fix, a watch that follows the device, permission | mac · iOS · And · Win · Lin · Web |
@@ -147,10 +148,11 @@ each plugin's Java half with the JDK's `javac` and the SDK's `d8`, so it
 needs `ANDROID_HOME` (or `ANDROID_SDK_ROOT`) pointing at an SDK with a
 platform and build tools; `viso` sets this up for the apps it builds.
 
-`viso-camera`, `viso-video` and `viso-xr-remote` build on Viso's own crates
-(`viso-media`, `viso-xr`, `viso-render`, …). In this workspace they come
-from a [Viso](https://github.com/visoui/viso) checkout beside it
-(`../viso`); a published crate depends on their crates.io versions instead.
+`viso-camera`, `viso-scanner`, `viso-video` and `viso-xr-remote` build on
+Viso's own crates (`viso-media`, `viso-image`, `viso-xr`, `viso-render`,
+…). In this workspace they come from a [Viso](https://github.com/visoui/viso)
+checkout beside it (`../viso`); a published crate depends on their
+crates.io versions instead.
 
 ## License
 

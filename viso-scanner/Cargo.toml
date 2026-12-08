@@ -1,0 +1,114 @@
+[package]
+name = "viso-scanner"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/viso-scanner"
+readme = "README.md"
+description = "Barcode and QR code scanning for Viso apps: codes read from the camera's pictures or from an image, their format, text and corners"
+keywords = ["viso", "barcode", "qrcode", "scanner", "camera"]
+categories.workspace = true
+
+[features]
+# The `viso::scanner` library for `.vs` views, and its `CodeScanner` widget.
+dsl = ["dep:viso"]
+
+[dependencies]
+viso-common.workspace = true
+# The pictures the cameras capture, tapped as the views show them.
+viso-camera.workspace = true
+viso = { workspace = true, optional = true }
+
+# Vision reads the codes on Apple's systems; an image file is decoded by
+# ImageIO, which knows HEIC.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+objc2.workspace = true
+objc2-foundation = { workspace = true, features = [
+    "NSArray",
+    "NSData",
+    "NSDictionary",
+    "NSError",
+    "NSObject",
+    "NSString",
+] }
+objc2-core-foundation = { workspace = true, features = [
+    "CFBase",
+    "CFData",
+    "CFDictionary",
+    "CFNumber",
+    "CFString",
+    "CFCGTypes",
+] }
+objc2-core-video = { workspace = true, features = [
+    "CVBase",
+    "CVBuffer",
+    "CVImageBuffer",
+    "CVPixelBuffer",
+    "CVReturn",
+] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "CGImage",
+] }
+objc2-image-io = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "objc2",
+    "CGImageProperties",
+    "CGImageSource",
+    "objc2-core-graphics",
+] }
+objc2-vision = { workspace = true, features = [
+    "VNDetectBarcodesRequest",
+    "VNObservation",
+    "VNRequest",
+    "VNRequestHandler",
+    "VNTypes",
+    "objc2-core-foundation",
+    "objc2-core-graphics",
+    "objc2-core-video",
+    "objc2-image-io",
+] }
+
+# Elsewhere the codes are read in pure Rust, an image file decoded by Viso's
+# own decoders.
+[target.'cfg(not(target_vendor = "apple"))'.dependencies]
+rxing = { workspace = true, features = [
+    "decoders",
+    "encoding_rs",
+    "full_barcode_format_support",
+    "multi_barcode_readers",
+] }
+viso-image.workspace = true
+
+# The page's clock for rxing, and its `BarcodeDetector` where the browser
+# has one.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+rxing = { workspace = true, features = ["wasm_support"] }
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+js-sys.workspace = true
+
+[dev-dependencies]
+# Codes to read, written by rxing's encoders; on Apple's systems its reader
+# is tested beside Vision.
+rxing = { workspace = true, features = [
+    "decoders",
+    "encoders",
+    "encoding_rs",
+    "full_barcode_format_support",
+    "multi_barcode_readers",
+] }
+# A PNG file to read.
+viso-image.workspace = true
+# The library's tests drive a `.vs` view headless; the glyph rasterizer is
+# what an app's defaults would bring.
+viso = { workspace = true, features = ["headless", "rasterizer"] }
+
+# The `.vs` library, described to tools in `natives.json`, and its widget.
+[package.metadata.viso.natives]
+schema = "natives.json"
+library = "NATIVES"
+widgets = "WIDGETS"

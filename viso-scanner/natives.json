@@ -1,0 +1,18 @@
+{
+  "format": "viso-natives",
+  "version": 1,
+  "libraries": [
+    {"path":"viso::scanner","version":1,"derives":[],"session":null,
+      "functions": [
+        {"name":"scan_file","kind":"task","params":[{"name":"path","ty":"String"},{"name":"formats","ty":{"List":"String"}}],"ret":{"Result":[{"List":{"Value":"viso::scanner::Code"}},"String"]},"capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false}
+      ],
+      "types": [
+        {"name":"Code","variants":[],"ownership":"shared","thread":"any","value":true,"fields":[{"name":"format","ty":"String"},{"name":"text","ty":"String"},{"name":"corners","ty":{"List":{"Value":"viso::scanner::Point"}}}], "methods": []},
+        {"name":"Point","variants":[],"ownership":"shared","thread":"any","value":true,"fields":[{"name":"x","ty":"F64"},{"name":"y","ty":"F64"}], "methods": []}
+      ],
+      "widgets": [
+        {"name":"CodeScanner","properties":[{"name":"formats","ty":"List<String>","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false},{"name":"facing","ty":"Option<CameraFacing>","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false},{"name":"playing","ty":"Bool","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false},{"name":"viewfinder","ty":"Bool","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false},{"name":"mirror","ty":"Option<Bool>","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false}],"events":[{"name":"scanned","payload":"viso::scanner::Code"}],"interactive":false}
+      ]
+    }
+  ]
+}
