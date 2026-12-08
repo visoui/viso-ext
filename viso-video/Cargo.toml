@@ -16,6 +16,8 @@ categories.workspace = true
 
 [dependencies]
 viso-media.workspace = true
+# VP8 streams, decoded in software on every platform.
+vp8-decoder.workspace = true
 
 # AVAssetReader over a VideoToolbox decoder: Y′CbCr pixel buffers, read in
 # place.

@@ -13,6 +13,7 @@ use std::time::Duration;
 use crate::{Nv12, VideoError, VideoInfo, mock};
 
 mod stream;
+pub(crate) mod vp8;
 pub use stream::{StreamDecoder, StreamFormat};
 
 // The stream decoder: VideoToolbox's session on Apple's platforms, the

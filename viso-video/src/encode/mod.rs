@@ -229,7 +229,8 @@ impl Picture<'_> {
 
 /// One coded picture: an access unit of NAL units, each after its length in
 /// four bytes (as MP4 holds them); for AV1 a temporal unit of OBUs, each
-/// with its size, a keyframe's led by its sequence header.
+/// with its size, a keyframe's led by its sequence header; for VP8 one
+/// frame, from its frame tag.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Packet {
     pub data: Vec<u8>,
@@ -262,6 +263,17 @@ impl Packet {
         Packet {
             keyframe: obu::is_key(data),
             data: obu::temporal_unit(data),
+            pts,
+        }
+    }
+
+    /// The VP8 frame `data` (as an RTP receiver puts one together, from
+    /// its frame tag) as a packet shown at `pts`, a keyframe where its tag
+    /// says so.
+    pub fn from_vp8(data: &[u8], pts: Duration) -> Packet {
+        Packet {
+            keyframe: crate::decode::vp8::is_key(data),
+            data: data.to_vec(),
             pts,
         }
     }

@@ -6,16 +6,21 @@ use std::time::{Duration, Instant};
 
 use viso_media::Transfer;
 
-use super::DecodedFrame;
 use super::stream_os as os;
+use super::{DecodedFrame, vp8};
 use crate::encode::nal;
-use crate::{Codec, Packet, ParameterSets, VideoError};
+use crate::{Codec, Nv12, Packet, ParameterSets, VideoError};
+
+/// The codecs a stream may be in.
+fn streamed(codec: Codec) -> bool {
+    matches!(codec, Codec::H264 | Codec::Hevc | Codec::Av1 | Codec::Vp8)
+}
 
 /// What a stream is: its codec, size, transfer and parameter sets, as its
 /// sender's encoder made them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StreamFormat {
-    /// [`Codec::H264`], [`Codec::Hevc`] or [`Codec::Av1`].
+    /// [`Codec::H264`], [`Codec::Hevc`], [`Codec::Av1`] or [`Codec::Vp8`].
     pub codec: Codec,
     pub width: u32,
     pub height: u32,
@@ -29,16 +34,16 @@ impl StreamFormat {
     /// sets a keyframe brings ([`ParameterSets::from_annex_b`]): its size
     /// from the sequence parameter set, cropped to the picture shown, and
     /// its transfer PQ or HLG where the set's colour description says so,
-    /// else SDR.
+    /// else SDR. A VP8 stream is always SDR.
     pub fn from_parameter_sets(
         codec: Codec,
         sets: ParameterSets,
     ) -> Result<StreamFormat, VideoError> {
-        if !matches!(codec, Codec::H264 | Codec::Hevc | Codec::Av1) {
+        if !streamed(codec) {
             return Err(VideoError::Unsupported);
         }
         let missing = match codec {
-            Codec::Av1 => sets.sps.is_empty(),
+            Codec::Av1 | Codec::Vp8 => sets.sps.is_empty(),
             Codec::Hevc => sets.pps.is_empty() || sets.vps.is_none(),
             _ => sets.pps.is_empty(),
         };
@@ -72,14 +77,15 @@ impl StreamFormat {
 }
 
 /// Packets decoded into pictures in the order they come, each handed out
-/// as soon as it is decoded, in hardware where the platform has a decoder.
+/// as soon as it is decoded, in hardware where the platform has a decoder;
+/// VP8 in software, everywhere.
 ///
 /// A decoder that fails — a packet it cannot take, a picture it cannot
 /// decode, as after a packet lost on the way — refuses what comes after
 /// until a keyframe, where it starts over.
 pub struct StreamDecoder {
-    /// The platform's decoder; none after a start over that failed.
-    inner: Option<os::Stream>,
+    /// The decoder; none after a start over that failed.
+    inner: Option<Inner>,
     format: StreamFormat,
     /// It failed: packets are refused until a keyframe starts it over.
     failed: bool,
@@ -97,14 +103,14 @@ impl StreamDecoder {
     /// A decoder for the stream `format` describes; [`VideoError::Unsupported`]
     /// where the platform decodes no such stream.
     pub fn new(format: StreamFormat) -> Result<StreamDecoder, VideoError> {
-        if !matches!(format.codec, Codec::H264 | Codec::Hevc | Codec::Av1) {
+        if !streamed(format.codec) {
             return Err(VideoError::Unsupported);
         }
         if format.width == 0 || format.height == 0 {
             return Err(VideoError::Decode("a stream of no size".into()));
         }
         Ok(StreamDecoder {
-            inner: Some(os::Stream::new(&format)?),
+            inner: Some(Inner::new(&format)?),
             format,
             failed: false,
         })
@@ -116,21 +122,24 @@ impl StreamDecoder {
         &self.format
     }
 
-    /// Decodes `packet` — length-prefixed units, or an AV1 temporal unit,
-    /// as a [`StreamEncoder`](crate::StreamEncoder),
-    /// [`Packet::from_annex_b`] or [`Packet::from_obus`] makes it; its
-    /// picture comes out of [`next_frame`](Self::next_frame).
+    /// Decodes `packet` — length-prefixed units, an AV1 temporal unit, or
+    /// a VP8 frame, as a [`StreamEncoder`](crate::StreamEncoder),
+    /// [`Packet::from_annex_b`], [`Packet::from_obus`] or
+    /// [`Packet::from_vp8`] makes it; its picture comes out of
+    /// [`next_frame`](Self::next_frame).
     ///
     /// Parameter sets in the packet (a keyframe sent as WebRTC senders send
-    /// it) are taken: where they differ from the stream's, the decoder
-    /// starts over on them, pictures not yet taken dropped, and
-    /// [`format`](Self::format) then describes the new stream (a new size,
-    /// say). After a failure, a packet that is not a keyframe is refused
-    /// with [`VideoError::Decode`]; a keyframe starts the decoder over.
+    /// it; a VP8 keyframe's size) are taken: where they differ from the
+    /// stream's, the decoder starts over on them, pictures not yet taken
+    /// dropped, and [`format`](Self::format) then describes the new stream
+    /// (a new size, say). After a failure, a packet that is not a keyframe
+    /// is refused with [`VideoError::Decode`]; a keyframe starts the
+    /// decoder over.
     pub fn push(&mut self, packet: &Packet) -> Result<(), VideoError> {
         let codec = self.format.codec;
         let sets = match codec {
             Codec::Av1 => ParameterSets::from_obus(&packet.data),
+            Codec::Vp8 => ParameterSets::from_vp8(&packet.data),
             _ => nal::parameter_sets(codec, packet.units()),
         };
         if let Some(sets) = sets.filter(|s| *s != self.format.sets) {
@@ -158,7 +167,7 @@ impl StreamDecoder {
     /// hardware decoder may hold only so many sessions).
     fn restart(&mut self, format: StreamFormat) -> Result<(), VideoError> {
         self.inner = None;
-        self.inner = Some(os::Stream::new(&format)?);
+        self.inner = Some(Inner::new(&format)?);
         self.format = format;
         self.failed = false;
         Ok(())
@@ -194,6 +203,43 @@ impl StreamDecoder {
                     "the decoder held no picture it could map".into(),
                 ))
             }
+        }
+    }
+}
+
+/// The decoder a stream's packets go to: the platform's, or this crate's
+/// own for VP8.
+enum Inner {
+    Os(os::Stream),
+    Vp8(vp8::Stream),
+}
+
+impl Inner {
+    fn new(format: &StreamFormat) -> Result<Inner, VideoError> {
+        Ok(match format.codec {
+            Codec::Vp8 => Inner::Vp8(vp8::Stream::new()),
+            _ => Inner::Os(os::Stream::new(format)?),
+        })
+    }
+
+    fn push(&mut self, packet: &Packet) -> Result<(), VideoError> {
+        match self {
+            Inner::Os(s) => s.push(packet),
+            Inner::Vp8(s) => s.push(packet),
+        }
+    }
+
+    fn advance(&mut self, deadline: Instant) -> Result<Option<Duration>, VideoError> {
+        match self {
+            Inner::Os(s) => s.advance(deadline),
+            Inner::Vp8(s) => s.advance(deadline),
+        }
+    }
+
+    fn picture(&self) -> Option<Nv12<'_>> {
+        match self {
+            Inner::Os(s) => s.picture(),
+            Inner::Vp8(s) => s.picture(),
         }
     }
 }

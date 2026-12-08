@@ -70,6 +70,8 @@ viso-render = { version = "0.1.0", path = "../viso/crates/render" }
 viso-xr = { version = "0.1.0", path = "../viso/extras/xr" }
 uuid = "1.29"
 bitflags = "2.13"
+# VP8 decoded in pure Rust: no platform decodes it everywhere.
+vp8-decoder = "0.1.3"
 
 ## Android-specific dependencies used in multiple crates in the workspace.
 jni = { version = "0.22.4", default-features = false }

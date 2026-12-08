@@ -26,16 +26,18 @@
 //! Pictures are never reordered, so each packet leaves as its picture is
 //! coded. A [`StreamDecoder`] is the receiving end: the packets decoded as
 //! they come, each picture handed out as soon as it is. Streams are H.264,
-//! HEVC, or AV1 where the platform codes it; [`support`] tells which this
-//! device encodes and decodes, and whether in hardware.
+//! HEVC, or AV1 where the platform codes it; VP8 streams (as browsers send
+//! them) are decoded in software everywhere, never encoded; [`support`]
+//! tells which this device encodes and decodes, and whether in hardware.
 //!
 //! A live stream's bitrate and frame rate change as it runs
 //! ([`StreamEncoder::set_bitrate`], [`StreamEncoder::set_frame_rate`]), as
 //! a call's congestion control asks. A receiver putting the stream back
 //! together off the network makes a packet of each Annex B access unit
-//! ([`Packet::from_annex_b`]; an AV1 temporal unit, [`Packet::from_obus`]),
-//! and learns the stream from the parameter sets its keyframes bring
-//! ([`ParameterSets::from_annex_b`], [`ParameterSets::from_obus`],
+//! ([`Packet::from_annex_b`]; an AV1 temporal unit, [`Packet::from_obus`];
+//! a VP8 frame, [`Packet::from_vp8`]), and learns the stream from the
+//! parameter sets its keyframes bring ([`ParameterSets::from_annex_b`],
+//! [`ParameterSets::from_obus`], [`ParameterSets::from_vp8`],
 //! [`StreamFormat::from_parameter_sets`]).
 //!
 //! ```ignore

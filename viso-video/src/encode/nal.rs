@@ -9,7 +9,9 @@ use crate::Codec;
 
 /// A stream's parameter sets: HEVC's video parameter set, then the sequence
 /// and picture ones, each one NAL unit without framing. An AV1 stream's is
-/// its sequence header OBU (with its size), in `sps`, the others empty.
+/// its sequence header OBU (with its size), in `sps`, the others empty. A
+/// VP8 stream has none: its keyframes' start code and size stand in, in
+/// `sps`, so a new size starts a decoder over as new sets do.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ParameterSets {
     pub vps: Option<Vec<u8>>,
@@ -31,6 +33,16 @@ impl ParameterSets {
         Some(ParameterSets {
             vps: None,
             sps: super::obu::sequence_header(data)?,
+            pps: Vec::new(),
+        })
+    }
+
+    /// The start code and size a VP8 keyframe `data` begins with, where it
+    /// is one.
+    pub fn from_vp8(data: &[u8]) -> Option<ParameterSets> {
+        Some(ParameterSets {
+            vps: None,
+            sps: crate::decode::vp8::keyframe_header(data)?,
             pps: Vec::new(),
         })
     }
@@ -288,11 +300,13 @@ pub struct Sequence {
 }
 
 /// What the sequence parameter set `sps` (a NAL unit of `codec`, without
-/// framing; AV1's sequence header OBU) says; `None` where it is not one or
-/// does not parse.
+/// framing; AV1's sequence header OBU; a VP8 keyframe's start code and
+/// size) says; `None` where it is not one or does not parse.
 pub fn sequence(codec: Codec, sps: &[u8]) -> Option<Sequence> {
-    if codec == Codec::Av1 {
-        return super::obu::sequence(sps);
+    match codec {
+        Codec::Av1 => return super::obu::sequence(sps),
+        Codec::Vp8 => return crate::decode::vp8::sequence(sps),
+        _ => {}
     }
     let rbsp = rbsp(sps);
     match codec {

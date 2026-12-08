@@ -3,12 +3,13 @@
 //! order, its index found again, and a receiver can join at a keyframe.
 //!
 //! Where the platform has no encoder or decoder, a test says so and passes.
+//! VP8, decoded in software, is decoded everywhere.
 
 use std::time::{Duration, Instant};
 
 use viso_video::{
-    Codec, EncoderConfig, Packet, ParameterSets, Picture, StreamDecoder, StreamEncoder,
-    StreamFormat, Transfer, VideoError, mock,
+    Codec, EncoderConfig, Engine, Packet, ParameterSets, Picture, StreamDecoder, StreamEncoder,
+    StreamFormat, Transfer, VideoError, YuvMatrix, mock,
 };
 
 fn pts(i: u32, rate: f64) -> Duration {
@@ -576,4 +577,92 @@ fn an_av1_stream_codes_and_decodes_where_the_platform_does() {
             a.0 == Some(i) && a.1.abs_diff(pts(i, 30.0)) < Duration::from_millis(1) && a.2 == (w, h)
         });
     assert!(near, "{seen:?}");
+}
+
+/// The frames of an IVF file, as `ffmpeg -f ivf` writes one.
+fn ivf_frames(data: &[u8]) -> Vec<&[u8]> {
+    let mut frames = Vec::new();
+    let mut at = usize::from(u16::from_le_bytes([data[6], data[7]]));
+    while at + 12 <= data.len() {
+        let n = u32::from_le_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]]) as usize;
+        frames.push(&data[at + 12..at + 12 + n]);
+        at += 12 + n;
+    }
+    frames
+}
+
+/// Twelve 192×108 pictures of libvpx, a keyframe each six, then three at
+/// 96×54.
+fn vp8_packets() -> Vec<Packet> {
+    let big = ivf_frames(include_bytes!("data/testsrc-192x108.ivf"));
+    let small = ivf_frames(include_bytes!("data/testsrc-96x54.ivf"));
+    big.iter()
+        .chain(&small)
+        .enumerate()
+        .map(|(i, frame)| Packet::from_vp8(frame, pts(i as u32, 30.0)))
+        .collect()
+}
+
+#[test]
+fn a_vp8_stream_decodes_everywhere_and_starts_over_at_a_new_size() {
+    assert_eq!(
+        viso_video::support(Codec::Vp8).decode,
+        Some(Engine::Software)
+    );
+    let packets = vp8_packets();
+    let keys: Vec<usize> = (0..packets.len())
+        .filter(|&i| packets[i].keyframe)
+        .collect();
+    assert_eq!(keys, [0, 6, 12]);
+    let sets = ParameterSets::from_vp8(&packets[0].data).expect("a keyframe header");
+    assert_eq!(ParameterSets::from_vp8(&packets[1].data), None);
+    assert_eq!(
+        ParameterSets::from_vp8(&packets[6].data),
+        Some(sets.clone())
+    );
+    let format = StreamFormat::from_parameter_sets(Codec::Vp8, sets).unwrap();
+    assert_eq!((format.width, format.height), (192, 108));
+    assert_eq!(format.transfer, Transfer::Sdr);
+    let mut decoder = StreamDecoder::new(format).unwrap();
+    for (i, packet) in packets.iter().enumerate() {
+        decoder.push(packet).unwrap();
+        let frame = decoder.next_frame().unwrap().expect("a picture each frame");
+        let p = frame.picture;
+        assert_eq!(frame.pts, packet.pts);
+        let size = if i < 12 { (192, 108) } else { (96, 54) };
+        assert_eq!((p.width, p.height), size, "picture {i}");
+        assert!((p.matrix, p.full_range, p.wide) == (YuvMatrix::Bt601, false, false));
+        if i == 0 {
+            // Samples of the first picture's colour bars, as libvpx decodes
+            // them: luma, then Cb and Cr.
+            let at = |x: usize, y: usize| {
+                let c = (y / 2) * p.uv_stride + (x / 2) * 2;
+                (p.y[y * p.y_stride + x], p.uv[c], p.uv[c + 1])
+            };
+            assert_eq!(at(20, 20), (16, 128, 128));
+            assert_eq!(at(100, 20), (210, 16, 146));
+            assert_eq!(at(170, 20), (234, 128, 128));
+            assert_eq!(at(60, 90), (152, 49, 45));
+        }
+        assert!(decoder.next_frame().unwrap().is_none());
+    }
+    assert_eq!((decoder.format().width, decoder.format().height), (96, 54));
+}
+
+#[test]
+fn a_vp8_stream_joined_late_waits_for_its_next_keyframe() {
+    let packets = vp8_packets();
+    let sets = ParameterSets::from_vp8(&packets[0].data).unwrap();
+    let format = StreamFormat::from_parameter_sets(Codec::Vp8, sets).unwrap();
+    let mut decoder = StreamDecoder::new(format).unwrap();
+    // A frame that depends on one never had fails to decode, and the
+    // decoder takes nothing more until a keyframe.
+    decoder.push(&packets[1]).unwrap();
+    assert!(decoder.next_frame().is_err());
+    assert!(decoder.push(&packets[2]).is_err());
+    for packet in &packets[6..12] {
+        decoder.push(packet).unwrap();
+        let frame = decoder.next_frame().unwrap().expect("a picture");
+        assert_eq!(frame.pts, packet.pts);
+    }
 }
