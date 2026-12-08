@@ -28,9 +28,9 @@ in `Viso.toml`), which the OS shows when it asks the user.
 
 `tap` lends the app the pictures on the CPU too, as they are captured,
 from the same capture the views show: to send them into a call, say,
-while the camera is still shown. It hands BGRA rows on macOS, iOS and
-Windows, NV12 planes or BGRA rows on Linux, NV12 planes on Android 10 and
-later, and nothing on the web.
+while the camera is still shown. It hands BGRA rows on macOS, iOS,
+Windows and the web (read back from the page's picture), NV12 planes or
+BGRA rows on Linux, and NV12 planes on Android 10 and later.
 
 ```rust
 // Kept while the call lasts; dropped, it hears no more.

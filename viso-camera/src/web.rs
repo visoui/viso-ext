@@ -4,10 +4,12 @@
 //! the first time; a refusal is [`VideoError::Denied`]. The cameras are
 //! listed by `enumerateDevices`, which answers later: a listing answers what
 //! the last one found, and names them only once the user let the page
-//! capture. The pictures stay in the browser: a tap sees none.
+//! capture. While a tap listens, each picture the page presents is read
+//! back from it as RGBA rows, which the tap is handed as BGRA.
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use js_sys::{Array, Promise};
 use wasm_bindgen::JsCast;
@@ -19,6 +21,8 @@ use wasm_bindgen_futures::{JsFuture, spawn_local};
 use viso_media::{
     CameraChoice, CameraFacing, CameraInfo, CameraRequest, LiveSource, MediaStreams, VideoError,
 };
+
+use crate::tap::{TapFrame, TapPixels};
 
 #[wasm_bindgen]
 extern "C" {
@@ -64,6 +68,10 @@ struct Streams {
     answer: Rc<RefCell<Option<Result<JsValue, JsValue>>>>,
     on_stream: Closure<dyn FnMut(JsValue)>,
     on_refusal: Closure<dyn FnMut(JsValue)>,
+    /// Which way the camera of the stream answered last faces.
+    facing: Option<CameraFacing>,
+    /// The BGRA rows of the picture a tap is handed, reused.
+    bgra: Vec<u8>,
 }
 
 impl Streams {
@@ -125,6 +133,8 @@ impl Streams {
             answer,
             on_stream,
             on_refusal,
+            facing: None,
+            bgra: Vec::new(),
         }
     }
 }
@@ -143,6 +153,9 @@ impl MediaStreams for Streams {
 
     fn answer(&mut self) -> Option<Result<JsValue, VideoError>> {
         let answer = self.answer.borrow_mut().take()?;
+        if let Ok(stream) = &answer {
+            self.facing = self.facing(stream);
+        }
         Some(answer.map_err(refusal))
     }
 
@@ -162,6 +175,37 @@ impl MediaStreams for Streams {
             Some(_) => CameraFacing::External,
             None => self.asked.unwrap_or(CameraFacing::Front),
         })
+    }
+
+    fn reads_pictures(&self) -> bool {
+        crate::tap::tapping()
+    }
+
+    /// Hands the taps the picture as BGRA, as every other platform does.
+    fn picture(&mut self, rows: &[u8], stride: usize, width: u32, height: u32, time: Duration) {
+        let row = width as usize * 4;
+        self.bgra.resize(row * height as usize, 0);
+        for (to, from) in self.bgra.chunks_exact_mut(row).zip(rows.chunks(stride)) {
+            let Some(from) = from.get(..row) else { return };
+            for (t, f) in to
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(from.as_chunks::<4>().0)
+            {
+                *t = [f[2], f[1], f[0], f[3]];
+            }
+        }
+        crate::tap::hand(&TapFrame {
+            width,
+            height,
+            pixels: TapPixels::Bgra {
+                data: &self.bgra,
+                stride: row,
+            },
+            time,
+            facing: self.facing,
+        });
     }
 }
 

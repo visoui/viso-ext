@@ -1,21 +1,19 @@
 //! Taps: the pictures the cameras capture, lent to the app on the CPU as
 //! they come, beside the views that show them.
 
-// The web and a target without cameras hand no picture.
+// A target without cameras hands no picture.
 #![cfg_attr(
-    any(
+    not(any(
         all(target_arch = "wasm32", target_os = "unknown"),
-        not(any(
-            target_vendor = "apple",
-            target_os = "android",
-            target_os = "windows",
-            target_os = "linux",
-            target_os = "freebsd",
-            target_os = "openbsd",
-            target_os = "netbsd",
-            target_os = "dragonfly"
-        ))
-    ),
+        target_vendor = "apple",
+        target_os = "android",
+        target_os = "windows",
+        target_os = "linux",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    )),
     allow(dead_code)
 )]
 
@@ -143,7 +141,9 @@ fn taps() -> std::sync::MutexGuard<'static, Option<Arc<[Entry]>>> {
 ///   them, on GStreamer's streaming thread.
 /// - Android 10 and later: NV12 planes, turned upright as the view shows
 ///   them, on the loop's thread as it takes each picture.
-/// - The web hands none: its pictures stay in the browser.
+/// - The web: BGRA rows, on the page's thread, read back from each picture
+///   the page presents, which costs the page a canvas draw and a read of
+///   the picture's texels each time.
 ///
 /// While no tap is registered, the captures map nothing.
 ///
@@ -206,6 +206,7 @@ pub(crate) fn hand(frame: &TapFrame<'_>) {
 
 /// The time since the process first asked: a picture's capture time where
 /// the platform gives none on a clock of its own.
+#[cfg_attr(all(target_arch = "wasm32", target_os = "unknown"), allow(dead_code))]
 pub(crate) fn now() -> Duration {
     static START: OnceLock<Instant> = OnceLock::new();
     START.get_or_init(Instant::now).elapsed()
@@ -214,6 +215,7 @@ pub(crate) fn now() -> Duration {
 /// The `rows` rows of `row` bytes each, `stride` apart from `offset` in
 /// `bytes`, with what padding the last has there; `None` where they do not
 /// fit.
+#[cfg_attr(all(target_arch = "wasm32", target_os = "unknown"), allow(dead_code))]
 pub(crate) fn rows(
     bytes: &[u8],
     offset: usize,
