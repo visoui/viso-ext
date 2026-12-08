@@ -33,8 +33,34 @@ viso = { workspace = true, optional = true }
 crash-handler.workspace = true
 minidumper.workspace = true
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(unix)'.dependencies]
 libc.workspace = true
+
+# An Objective-C exception no one caught, written as it happens; on iOS,
+# the crashes and hangs MetricKit tells of at the next launch.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+objc2.workspace = true
+objc2-foundation = { workspace = true, features = [
+    "NSArray",
+    "NSData",
+    "NSDate",
+    "NSException",
+    "NSString",
+    "NSThread",
+] }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2-metric-kit = { workspace = true, features = [
+    "MXDiagnosticPayload",
+    "MXMetricManager",
+] }
+
+# A Java exception no one caught, through the crate's Java, which the
+# app's APK carries; the crashes and ANRs the system recorded, from its
+# exit reasons, at the next launch.
+[target.'cfg(target_os = "android")'.dependencies]
+jni-sys.workspace = true
+viso-android-env.workspace = true
 
 [dev-dependencies]
 # The library's tests drive a `.vs` view headless; the glyph rasterizer is

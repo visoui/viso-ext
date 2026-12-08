@@ -1,5 +1,6 @@
-//! A crash as it is kept until sent: `<id>.json`, what is known of it, and
-//! `<id>.dmp`, its minidump, when one was written.
+//! A crash as it is kept until sent: `<id>.json`, what is known of it,
+//! `<id>.dmp`, its minidump, when one was written, and `<id>.<extension>`,
+//! what the system recorded of it, when it did.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -22,6 +23,9 @@ pub enum CrashKind {
     /// An Objective-C exception no one caught (Apple systems), a Java one
     /// (Android).
     Exception,
+    /// The app stopped answering and the system ended it, or recorded it:
+    /// an Android ANR, an iOS hang.
+    Hang,
 }
 
 impl CrashKind {
@@ -30,6 +34,7 @@ impl CrashKind {
             CrashKind::Panic => "panic",
             CrashKind::Native => "native",
             CrashKind::Exception => "exception",
+            CrashKind::Hang => "hang",
         }
     }
 
@@ -38,6 +43,7 @@ impl CrashKind {
             "panic" => CrashKind::Panic,
             "native" => CrashKind::Native,
             "exception" => CrashKind::Exception,
+            "hang" => CrashKind::Hang,
             _ => return None,
         })
     }
@@ -54,6 +60,20 @@ pub(crate) struct Draft {
     pub(crate) breadcrumbs: Vec<String>,
     pub(crate) tags: Vec<(String, String)>,
     pub(crate) minidump: bool,
+    /// What the system recorded of it, written as `<id>.<extension>`: an
+    /// Android tombstone or ANR's traces, Apple's MetricKit diagnostic.
+    pub(crate) attachment: Option<Attachment>,
+    /// When it happened, when not now: one the system tells of later.
+    pub(crate) time: Option<u64>,
+    /// The version that crashed, when not this one.
+    pub(crate) version: Option<String>,
+}
+
+/// A file the system wrote of a crash, kept beside its report.
+#[derive(Debug, Clone)]
+pub(crate) struct Attachment {
+    pub(crate) extension: &'static str,
+    pub(crate) bytes: Vec<u8>,
 }
 
 /// A new report's id: the time and the process, in hex.
@@ -72,10 +92,23 @@ pub(crate) fn app_version() -> &'static str {
 impl Draft {
     /// Writes it as `<id>.json` in `dir`.
     pub(crate) fn write(&self, dir: &Path, id: &str) -> std::io::Result<PathBuf> {
-        let time = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
+        let time = self.time.unwrap_or_else(|| {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs()
+        });
+        fs::create_dir_all(dir)?;
+        // Written before the report, so a report never names a file that
+        // is not there.
+        let attachment = match &self.attachment {
+            Some(attachment) => {
+                let name = format!("{id}.{}", attachment.extension);
+                fs::write(dir.join(&name), &attachment.bytes)?;
+                Some(name)
+            }
+            None => None,
+        };
         let tags: Map<String, Value> = self
             .tags
             .iter()
@@ -86,7 +119,7 @@ impl Draft {
             "id": id,
             "kind": self.kind.unwrap_or(CrashKind::Native).name(),
             "time": time,
-            "version": app_version(),
+            "version": self.version.as_deref().unwrap_or(app_version()),
             "os": std::env::consts::OS,
             "arch": std::env::consts::ARCH,
             "message": self.message,
@@ -96,8 +129,8 @@ impl Draft {
             "breadcrumbs": self.breadcrumbs,
             "tags": tags,
             "minidump": self.minidump.then(|| format!("{id}.dmp")),
+            "attachment": attachment,
         });
-        fs::create_dir_all(dir)?;
         let path = dir.join(format!("{id}.json"));
         let staged = dir.join(format!(".{id}.json"));
         fs::write(&staged, report.to_string())?;
@@ -194,15 +227,24 @@ impl Report {
         path.exists().then_some(path)
     }
 
+    /// What the system recorded of it, when it did: an Android tombstone
+    /// (`.tombstone`, protobuf) or ANR's traces (`.txt`), Apple's MetricKit
+    /// diagnostic (`.json`).
+    pub fn attachment(&self) -> Option<PathBuf> {
+        let name = self.text("attachment")?;
+        let path = self.path.with_file_name(name);
+        path.exists().then_some(path)
+    }
+
     /// The report as JSON, as it is sent.
     pub fn json(&self) -> String {
         self.json.to_string()
     }
 
-    /// Deletes it and its minidump.
+    /// Deletes it, its minidump and its attachment.
     pub fn remove(self) -> std::io::Result<()> {
-        if let Some(dump) = self.minidump() {
-            let _ = fs::remove_file(dump);
+        for file in [self.minidump(), self.attachment()].into_iter().flatten() {
+            let _ = fs::remove_file(file);
         }
         fs::remove_file(&self.path)
     }
@@ -228,8 +270,8 @@ pub(crate) fn list(dir: &Path) -> Vec<Report> {
     reports
 }
 
-/// Keeps the newest `keep` reports in `dir`, and no minidump without its
-/// report.
+/// Keeps the newest `keep` reports in `dir`, and no minidump or
+/// attachment without its report.
 pub(crate) fn prune(dir: &Path, keep: usize) {
     let reports = list(dir);
     let excess = reports.len().saturating_sub(keep);
@@ -240,8 +282,16 @@ pub(crate) fn prune(dir: &Path, keep: usize) {
         return;
     };
     for path in read.flatten().map(|e| e.path()) {
-        let orphan = path.extension().is_some_and(|e| e == "dmp")
-            && !path.with_extension("json").exists()
+        let Some(name) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+            continue;
+        };
+        // A report's files are `<id>.<extension>`, its id without a dot.
+        let Some((id, _)) = name.split_once('.') else {
+            continue;
+        };
+        let orphan = !id.is_empty()
+            && !name.ends_with(".json")
+            && !dir.join(format!("{id}.json")).exists()
             // A dump being written has its report written after it.
             && fs::metadata(&path)
                 .and_then(|m| m.modified())
@@ -269,6 +319,7 @@ mod tests {
             breadcrumbs: vec!["opened".into(), "saved".into()],
             tags: vec![("user".into(), "7".into())],
             minidump: true,
+            ..Draft::default()
         };
         draft.write(&dir, "a1").unwrap();
         fs::write(dir.join("a1.dmp"), b"MDMP").unwrap();
@@ -282,12 +333,36 @@ mod tests {
         assert_eq!(report.tag("user"), Some("7"));
         assert_eq!(report.minidump(), Some(dir.join("a1.dmp")));
 
-        Draft::default().write(&dir, "b2").unwrap();
+        // One the system told of, as from later than the others.
+        let later = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            + 1000;
+        let tombstone = Draft {
+            kind: Some(CrashKind::Native),
+            attachment: Some(Attachment {
+                extension: "tombstone",
+                bytes: b"\x08\x01".to_vec(),
+            }),
+            time: Some(later),
+            version: Some("0.9".into()),
+            ..Draft::default()
+        };
+        tombstone.write(&dir, "b2").unwrap();
+        let read = Report::read(&dir.join("b2.json")).unwrap();
+        assert_eq!(read.attachment(), Some(dir.join("b2.tombstone")));
+        assert_eq!(
+            (read.version(), read.time()),
+            ("0.9", UNIX_EPOCH + Duration::from_secs(later))
+        );
         Draft::default().write(&dir, "c3").unwrap();
         prune(&dir, 2);
         let ids: Vec<_> = list(&dir).iter().map(|r| r.id().to_owned()).collect();
-        assert_eq!(ids, ["b2", "c3"]);
+        assert_eq!(ids, ["c3", "b2"]);
         assert!(!dir.join("a1.dmp").exists());
+        list(&dir).remove(1).remove().unwrap();
+        assert!(!dir.join("b2.tombstone").exists());
         fs::remove_dir_all(&dir).unwrap();
     }
 }

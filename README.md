@@ -59,6 +59,14 @@ Platforms: **mac** macOS · **iOS** · **And** Android · **Win** Windows ·
 | [`viso-print`](viso-print) | Print a PDF through the OS print dialog | mac · iOS · And · Win · Lin · Web |
 | [`viso-pty`](viso-pty) | A pseudo-terminal and the child process on it | mac · And · Win · Lin |
 
+### App lifecycle
+
+| Crate | What it does | Platforms |
+|---|---|---|
+| [`viso-crash`](viso-crash) | Crash reports: panics, native crashes as minidumps, uncaught Objective-C and Java exceptions, ANRs and hangs, sent at the next launch | mac · iOS · And · Win · Lin |
+| [`viso-updater`](viso-updater) | Self-updates for desktop apps from a signed feed | mac · Win · Lin |
+| [`viso-hotkey`](viso-hotkey) | Global hotkeys the app hears whatever program has the keyboard | mac · Win · Lin |
+
 ### Maps
 
 | Crate | What it does | Platforms |

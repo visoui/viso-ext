@@ -102,6 +102,7 @@ objc2-uniform-type-identifiers = { version = "0.3.2", default-features = false, 
 objc2-user-notifications = { version = "0.3.2", default-features = false, features = [ "std", ] }
 objc2-call-kit = { version = "0.3.2", default-features = false, features = [ "std", ] }
 objc2-push-kit = { version = "0.3.2", default-features = false, features = [ "std", ] }
+objc2-metric-kit = { version = "0.3.2", default-features = false, features = [ "std", ] }
 
 # Android
 android-build = "0.1.4"

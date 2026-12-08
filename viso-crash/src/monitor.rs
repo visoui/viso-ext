@@ -11,7 +11,7 @@
 use std::collections::VecDeque;
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -46,6 +46,10 @@ static CLIENT: AtomicPtr<Client> = AtomicPtr::new(std::ptr::null_mut());
 /// Whoever sends the monitor a message, one at a time: the crash handler
 /// alone sends without it, as nothing else runs then.
 static SENDING: Mutex<()> = Mutex::new(());
+
+/// Whether the crash handler runs for a dump the app asked for, a panic's
+/// or an exception's, rather than for a crash.
+static DUMPING: AtomicBool = AtomicBool::new(false);
 
 fn client() -> Option<&'static Client> {
     let client = CLIENT.load(Ordering::Acquire);
@@ -201,20 +205,12 @@ fn reason(bytes: &[u8]) -> String {
     let Some(first) = word(0) else {
         return "crashed".to_owned();
     };
-    if cfg!(target_os = "macos") {
-        let name = match first {
-            1 => "EXC_BAD_ACCESS",
-            2 => "EXC_BAD_INSTRUCTION",
-            3 => "EXC_ARITHMETIC",
-            5 => "EXC_SOFTWARE",
-            6 => "EXC_BREAKPOINT",
-            10 => "EXC_CRASH",
-            11 => "EXC_RESOURCE",
-            12 => "EXC_GUARD",
-            _ => return format!("exception {first}"),
-        };
-        name.to_owned()
-    } else if cfg!(windows) {
+    #[cfg(target_os = "macos")]
+    return crate::names::mach_exception(i64::from(first));
+    #[cfg(target_os = "linux")]
+    return crate::names::signal(i32::try_from(first).unwrap_or(-1));
+    #[cfg(windows)]
+    {
         let name = match first {
             0xC000_0005 => "EXCEPTION_ACCESS_VIOLATION",
             0xC000_001D => "EXCEPTION_ILLEGAL_INSTRUCTION",
@@ -224,17 +220,6 @@ fn reason(bytes: &[u8]) -> String {
             0xC000_0409 => "STATUS_STACK_BUFFER_OVERRUN",
             0x8000_0003 => "EXCEPTION_BREAKPOINT",
             _ => return format!("exception {first:#010X}"),
-        };
-        name.to_owned()
-    } else {
-        let name = match first {
-            4 => "SIGILL",
-            5 => "SIGTRAP",
-            6 => "SIGABRT",
-            7 => "SIGBUS",
-            8 => "SIGFPE",
-            11 => "SIGSEGV",
-            _ => return format!("signal {first}"),
         };
         name.to_owned()
     }
@@ -287,7 +272,10 @@ pub(crate) fn start(dir: &Path) -> bool {
     // only writing to the monitor's socket and waiting for its answer.
     let event = unsafe {
         crash_handler::make_crash_event(move |context: &crash_handler::CrashContext| {
-            let Some(client) = client() else {
+            // The abort after a panic's or an exception's report is the end
+            // that report tells of.
+            let asked = DUMPING.load(Ordering::Acquire);
+            let Some(client) = client().filter(|_| asked || !crate::ending::just_reported()) else {
                 return crash_handler::CrashEventResult::Handled(false);
             };
             send_reason(client, context);
@@ -325,9 +313,9 @@ pub(crate) fn tell(kind: u32, bytes: &[u8]) {
     }
 }
 
-/// Has the monitor write a minidump of this thread for the panic whose
-/// report is `id`: whether it was written.
-pub(crate) fn dump_panic(id: &str) -> bool {
+/// Has the monitor write a minidump of this thread for the panic or the
+/// exception whose report is `id`: whether it was written.
+pub(crate) fn dump(id: &str) -> bool {
     let (Some(watch), Some(client)) = (WATCH.get(), client()) else {
         return false;
     };
@@ -339,12 +327,14 @@ pub(crate) fn dump_panic(id: &str) -> bool {
         }
         let _ = client.ping();
     }
+    DUMPING.store(true, Ordering::Release);
     #[cfg(target_os = "linux")]
     let result = watch.handler.simulate_signal(libc::SIGABRT as u32);
     #[cfg(target_os = "macos")]
     let result = crash_handler::CrashEventResult::Handled(watch.handler.simulate_exception(None));
     #[cfg(windows)]
     let result = watch.handler.simulate_exception(None);
+    DUMPING.store(false, Ordering::Release);
     let written = matches!(result, crash_handler::CrashEventResult::Handled(true));
     // A macOS monitor lets go of a client once it has its dump: a run the
     // panic does not end needs a new line to it.

@@ -1,6 +1,7 @@
 //! A report sent as a multipart form: its minidump as
 //! `upload_file_minidump`, which Breakpad, Crashpad and Sentry servers
-//! take, the report itself as `report.json`, and what it says as fields.
+//! take, what the system recorded of it as `attachment`, the report itself
+//! as `report.json`, and what it says as fields.
 
 use std::fmt;
 
@@ -39,6 +40,14 @@ impl Report {
             .bytes("report", "report.json", "application/json", self.json());
         if let Some(dump) = self.minidump() {
             form = form.file("upload_file_minidump", dump, "application/octet-stream");
+        }
+        if let Some(attachment) = self.attachment() {
+            let kind = match attachment.extension().and_then(|e| e.to_str()) {
+                Some("json") => "application/json",
+                Some("txt") => "text/plain",
+                _ => "application/octet-stream",
+            };
+            form = form.file("attachment", attachment, kind);
         }
         form
     }

@@ -109,7 +109,7 @@ static CRASH: NativeLibrary = NativeLibrary {
 #[native(path = "viso::crash::CrashReport")]
 pub struct CrashReport {
     pub id: String,
-    /// "panic", "native" or "exception".
+    /// "panic", "native", "exception" or "hang".
     pub kind: String,
     /// A panic's message, a signal's or an exception's name.
     pub message: String,

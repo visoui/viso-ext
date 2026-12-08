@@ -3,10 +3,13 @@
 //! [`install`] first thing in `main` and every crash after leaves a report.
 //! A Rust panic is written as it happens: its message, place, thread and
 //! backtrace. A native crash, such as a bad access, an abort or an illegal
-//! instruction, is written as a minidump: the state of every thread, which
-//! the program's debug symbols turn into a backtrace. Each report carries the app's version, the last lines the app
-//! logged ([`breadcrumb`], or the `log` crate with the `log` feature) and
-//! the tags it set ([`set_tag`]).
+//! instruction, is written as a minidump on a desktop: the state of every
+//! thread, which the program's debug symbols turn into a backtrace. An
+//! Objective-C or a Java exception no one caught is written as it happens.
+//! On iOS and Android the crashes and hangs the system records are read at
+//! a later launch. Each report carries the app's version, the last lines
+//! the app logged ([`breadcrumb`], or the `log` crate with the `log`
+//! feature) and the tags it set ([`set_tag`]).
 //!
 //! ```ignore
 //! fn main() {
@@ -22,23 +25,34 @@
 //! [`Crashes::send_all`] when the app chooses, or the app reads each
 //! [`Report`] and sends it its own way. A report goes as a multipart form:
 //! its minidump as `upload_file_minidump`, as Breakpad, Crashpad and
-//! Sentry servers take them, and the report as `report.json`.
+//! Sentry servers take them, what the system recorded as `attachment`, and
+//! the report as `report.json`.
 //!
 //! On macOS, Windows and Linux a native crash is written by a monitor: the
 //! app's program started again, which is why `install` must come before
 //! anything else in `main`. In that process `install` never returns. On iOS
-//! and Android only panics are caught; the web keeps no files, so no report
-//! is kept there.
+//! MetricKit tells of a crash or a hang; on Android 11 and later the
+//! system's exit records do. The web keeps no files, so no report is kept
+//! there.
 //!
 //! With the `dsl` feature, the `viso::crash` library gives a `.vs` view the
 //! reports to offer and send: see [`dsl`].
 
+mod ending;
+mod names;
+mod os;
 mod panic;
 mod report;
 mod send;
 
+#[cfg(any(target_os = "ios", all(test, unix)))]
+mod metrickit;
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 mod monitor;
+#[cfg(any(target_os = "android", test))]
+mod tombstone;
+#[cfg(any(target_os = "ios", target_os = "android", all(test, unix)))]
+mod trail;
 
 #[cfg(feature = "dsl")]
 pub mod dsl;
@@ -136,31 +150,68 @@ pub fn install(config: Config) -> Crashes {
     }
     let dir = config.dir.clone().unwrap_or_else(default_dir);
     report::prune(&dir, config.keep);
-    // The web keeps no files, so there is nothing to send there.
-    #[cfg(not(target_arch = "wasm32"))]
-    let earlier = report::list(&dir);
+    ending::sweep(&dir);
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    {
+        trail::sweep(&dir);
+        trail::open(&dir, report::app_version());
+    }
     panic::install(dir.clone());
     #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
     let native = config.native && monitor::start(&dir);
     #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
     let native = false;
-    let crashes = Crashes { dir, native };
+    #[cfg(target_vendor = "apple")]
+    os::apple::install(dir.clone(), config.send_to.clone());
+    #[cfg(target_os = "android")]
+    os::android::install(dir.clone());
+    let crashes = Crashes {
+        dir: dir.clone(),
+        native,
+    };
     let crashes = INSTALLED.get_or_init(|| crashes).clone();
+    // The web keeps no files, so there is nothing to send there.
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some(url) = config.send_to
-        && !earlier.is_empty()
-    {
+    if cfg!(target_os = "android") || config.send_to.is_some() {
+        let (send_to, keep) = (config.send_to, config.keep);
         let _ = std::thread::Builder::new()
-            .name("viso-crash send".into())
+            .name("viso-crash".into())
             .spawn(move || {
-                for report in earlier {
-                    if viso_net::block_on(report.send(&url)).is_ok() {
-                        let _ = report.remove();
-                    }
+                // Android tells of the ends of earlier runs it recorded.
+                #[cfg(target_os = "android")]
+                {
+                    os::android::collect(&dir);
+                    report::prune(&dir, keep);
+                }
+                #[cfg(not(target_os = "android"))]
+                let _ = keep;
+                if let Some(url) = send_to {
+                    send_each(report::list(&dir), &url);
                 }
             });
     }
     crashes
+}
+
+/// Sends each of `reports` to `url`, deleting each the server takes.
+#[cfg(not(target_arch = "wasm32"))]
+fn send_each(reports: Vec<Report>, url: &str) {
+    for report in reports {
+        if viso_net::block_on(report.send(url)).is_ok() {
+            let _ = report.remove();
+        }
+    }
+}
+
+/// Sends `reports` to `url` on a thread of their own.
+#[cfg(target_os = "ios")]
+pub(crate) fn send_in_background(reports: Vec<Report>, url: String) {
+    if reports.is_empty() {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("viso-crash send".into())
+        .spawn(move || send_each(reports, &url));
 }
 
 /// The folder reports are kept in when the app names none: `crashes` in
@@ -240,6 +291,8 @@ pub fn breadcrumb(line: impl Into<String>) {
     let line = line.into();
     #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
     monitor::tell(monitor::BREADCRUMB, line.as_bytes());
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    trail::line(&line);
     let mut lines = BREADCRUMBS.lock().unwrap_or_else(|e| e.into_inner());
     if lines.len() == KEPT_LINES {
         lines.pop_front();
@@ -256,6 +309,8 @@ pub fn set_tag(key: impl Into<String>, value: impl Into<String>) {
     let mut tags = TAGS.lock().unwrap_or_else(|e| e.into_inner());
     tags.retain(|(k, _)| *k != key);
     tags.push((key, value));
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    trail::tags(&tags);
 }
 
 pub(crate) fn breadcrumbs() -> Vec<String> {
@@ -267,10 +322,11 @@ pub(crate) fn tags() -> Vec<(String, String)> {
     TAGS.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
-/// Has the monitor write a minidump for the panic whose report is `id`.
-pub(crate) fn native_dump_for_panic(id: &str) -> bool {
+/// Has the monitor write a minidump for the panic or the exception whose
+/// report is `id`.
+pub(crate) fn native_dump(id: &str) -> bool {
     #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
-    return monitor::dump_panic(id);
+    return monitor::dump(id);
     #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
     {
         let _ = id;

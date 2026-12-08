@@ -17,7 +17,7 @@ fn main() {
         child(&mode, PathBuf::from(dir));
         return;
     }
-    let tests: [(&str, fn()); 4] = [
+    let tests: [(&str, fn()); 5] = [
         ("a_clean_run_leaves_nothing", a_clean_run_leaves_nothing),
         (
             "a_panic_leaves_its_report_and_minidump",
@@ -26,6 +26,10 @@ fn main() {
         (
             "a_native_crash_leaves_a_minidump",
             a_native_crash_leaves_a_minidump,
+        ),
+        (
+            "a_panic_that_aborts_leaves_one_report",
+            a_panic_that_aborts_leaves_one_report,
         ),
         ("a_report_is_sent_as_a_form", a_report_is_sent_as_a_form),
     ];
@@ -59,12 +63,19 @@ fn child(mode: &str, dir: PathBuf) {
     viso_crash::set_tag("channel", "beta");
     match mode {
         "panic" => panic!("the note is gone"),
+        // A panic where it cannot unwind, as in a system's callback: the
+        // process aborts once the hook ran.
+        "abort" => lost(),
         "native" => {
             // SAFETY: none: this writes where nothing is mapped, to crash.
             unsafe { std::ptr::without_provenance_mut::<u8>(16).write_volatile(1) }
         }
         _ => {}
     }
+}
+
+extern "C" fn lost() {
+    panic!("the note is lost");
 }
 
 fn scratch(name: &str) -> PathBuf {
@@ -168,6 +179,19 @@ fn a_native_crash_leaves_a_minidump() {
     assert_eq!(report.breadcrumbs(), ["opened the note"]);
     assert_eq!(report.tag("channel"), Some("beta"));
     assert!(is_minidump(&report), "{:?}", report.minidump());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn a_panic_that_aborts_leaves_one_report() {
+    let dir = scratch("abort");
+    let report = crash("abort", &dir);
+    assert_eq!(
+        (report.kind(), report.message()),
+        (CrashKind::Panic, "the note is lost")
+    );
+    // The abort after it is the end it tells of.
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(Crashes::at(&dir).reports().len(), 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
