@@ -1,0 +1,26 @@
+{
+  "format": "viso-natives",
+  "version": 1,
+  "libraries": [
+    {"path":"viso::iap","version":1,"derives":[],"session":null,
+      "functions": [
+        {"name":"products","kind":"task","params":[{"name":"ids","ty":{"List":"String"}}],"ret":{"Result":[{"List":{"Value":"viso::iap::Product"}},"String"]},"capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false},
+        {"name":"purchase","kind":"task","params":[{"name":"product","ty":"String"},{"name":"account","ty":{"Option":"String"}}],"ret":{"Result":[{"Value":"viso::iap::Purchase"},"String"]},"capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false},
+        {"name":"finish","kind":"task","params":[{"name":"transaction","ty":{"Value":"viso::iap::Transaction"}}],"ret":{"Result":["Unit","String"]},"capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false},
+        {"name":"consume","kind":"task","params":[{"name":"transaction","ty":{"Value":"viso::iap::Transaction"}}],"ret":{"Result":["Unit","String"]},"capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false},
+        {"name":"entitlements","kind":"task","params":[],"ret":{"Result":[{"List":{"Value":"viso::iap::Transaction"}},"String"]},"capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false},
+        {"name":"restore","kind":"task","params":[],"ret":{"Result":[{"List":{"Value":"viso::iap::Transaction"}},"String"]},"capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false},
+        {"name":"subscriptions","kind":"task","params":[{"name":"ids","ty":{"List":"String"}}],"ret":{"Result":[{"List":{"Value":"viso::iap::Status"}},"String"]},"capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false},
+        {"name":"next_transaction","kind":"task","params":[{"name":"seen","ty":"I64"}],"ret":{"Value":"viso::iap::Transaction"},"capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false},
+        {"name":"owns","kind":"fn","params":[{"name":"owned","ty":{"List":{"Value":"viso::iap::Transaction"}}},{"name":"product","ty":"String"}],"ret":"Bool","capabilities":[],"thread":"any","deterministic":true,"pure":true,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"cross_platform","presentation":false,"debug_draw":false}
+      ],
+      "types": [
+        {"name":"Product","variants":[],"ownership":"shared","thread":"any","value":true,"fields":[{"name":"id","ty":"String"},{"name":"kind","ty":"String"},{"name":"title","ty":"String"},{"name":"description","ty":"String"},{"name":"price","ty":"String"},{"name":"price_micros","ty":"I64"},{"name":"currency","ty":"String"},{"name":"period","ty":{"Option":{"Value":"viso::iap::Period"}}}], "methods": []},
+        {"name":"Period","variants":[],"ownership":"shared","thread":"any","value":true,"fields":[{"name":"unit","ty":"String"},{"name":"count","ty":"I64"}], "methods": []},
+        {"name":"Purchase","variants":[],"ownership":"shared","thread":"any","value":true,"fields":[{"name":"pending","ty":"Bool"},{"name":"transaction","ty":{"Option":{"Value":"viso::iap::Transaction"}}}], "methods": []},
+        {"name":"Transaction","variants":[],"ownership":"shared","thread":"any","value":true,"fields":[{"name":"number","ty":"I64"},{"name":"id","ty":"String"},{"name":"product","ty":"String"},{"name":"quantity","ty":"I64"},{"name":"pending","ty":"Bool"},{"name":"finished","ty":"Bool"},{"name":"purchased_at","ty":"I64"},{"name":"expires_at","ty":{"Option":"I64"}},{"name":"store","ty":"String"},{"name":"proof","ty":"String"}], "methods": []},
+        {"name":"Status","variants":[],"ownership":"shared","thread":"any","value":true,"fields":[{"name":"product","ty":"String"},{"name":"state","ty":"String"},{"name":"will_renew","ty":"Bool"},{"name":"expires_at","ty":{"Option":"I64"}}], "methods": []}
+      ]
+    }
+  ]
+}

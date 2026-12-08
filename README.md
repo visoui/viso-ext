@@ -28,6 +28,7 @@ Platforms: **mac** macOS · **iOS** · **And** Android · **Win** Windows ·
 | [`viso-dir`](viso-dir) | Standard directories: config, cache, data, documents, downloads… | mac · iOS · And · Win · Lin |
 | [`viso-background`](viso-background) | Background tasks the OS runs while the app is suspended or closed | iOS · And · mac · Web |
 | [`viso-push`](viso-push) | Push notifications over APNs, FCM and Web Push | mac · iOS · And · Web |
+| [`viso-iap`](viso-iap) | In-app purchases: products, purchases, transactions, restores and subscription status, the proof handed to the app's server (StoreKit 2, Play Billing) | mac · iOS · And |
 
 ### Media and devices
 

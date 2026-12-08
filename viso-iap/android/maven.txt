@@ -1,0 +1,2 @@
+# Google Play Billing, published only as an Android library.
+com.android.billingclient:billing:9.1.0

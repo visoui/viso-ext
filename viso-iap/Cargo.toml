@@ -1,0 +1,46 @@
+[package]
+name = "viso-iap"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/viso-iap"
+readme = "README.md"
+description = "In-app purchases for Viso apps: products, purchases, transactions, restores and subscription status, on the App Store (StoreKit 2) and Google Play (Play Billing)"
+keywords = ["viso", "iap", "storekit", "billing", "purchase"]
+categories.workspace = true
+
+[features]
+# The `viso::iap` library for `.vs` views.
+dsl = ["dep:viso"]
+
+[dependencies]
+viso-common.workspace = true
+# What the store's half of the crate answers comes as JSON.
+serde_json.workspace = true
+viso = { workspace = true, optional = true }
+
+# Google Play Billing, through the crate's Java, which the app's APK carries
+# with the billing library its `android/maven.txt` declares; reached
+# through the framework's context from `viso-android-env`.
+[target.'cfg(target_os = "android")'.dependencies]
+jni-sys.workspace = true
+viso-android-env.workspace = true
+
+[dev-dependencies]
+# The library's tests drive a `.vs` view headless; the glyph rasterizer is
+# what an app's defaults would bring.
+viso = { workspace = true, features = ["headless", "rasterizer"] }
+
+# The `.vs` library, described to tools in `natives.json`.
+[package.metadata.viso.natives]
+schema = "natives.json"
+library = "NATIVES"
+feature = "dsl"
+
+# docs.rs documents the `.vs` library too; the facade needs a glyph
+# rasterizer, which an app's defaults bring.
+[package.metadata.docs.rs]
+features = ["dsl", "viso/rasterizer"]
