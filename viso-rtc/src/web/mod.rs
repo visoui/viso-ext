@@ -82,7 +82,8 @@ extern "C" {
     fn close(this: &RtcPeer);
 }
 
-/// `codecs` by the names the script knows them by: `av1`, `h265`, `h264`.
+/// `codecs` by the names the script knows them by: `av1`, `h265`, `h264`,
+/// `vp8`.
 fn names(codecs: &[VideoCodec]) -> Array {
     codecs
         .iter()

@@ -200,13 +200,15 @@ fn median(mut values: Vec<f32>) -> f32 {
 }
 
 /// Whether two calls on this device send each other pictures in `codec`:
-/// it decodes it, and encodes it, AV1 and H.265 in hardware.
+/// it decodes it, and encodes it, AV1 and H.265 in hardware; VP8 comes
+/// only from browsers.
 fn carries(codec: VideoCodec) -> bool {
     use viso_video::{Codec, Engine, support};
     let platform = match codec {
         VideoCodec::Av1 => Codec::Av1,
         VideoCodec::H265 => Codec::Hevc,
         VideoCodec::H264 => return true,
+        VideoCodec::Vp8 => return false,
     };
     support(platform).encode == Some(Engine::Hardware) && support(platform).decode.is_some()
 }

@@ -79,10 +79,11 @@ impl Config {
         self
     }
 
-    /// The codecs pictures may go in, the better first: AV1, H.265, H.264
-    /// unless set. Each side offers those it decodes, in this order, and
-    /// sends in the first of the other side's it encodes: AV1 and H.265
-    /// on a hardware encoder only, H.264 on any. A codec left out is
+    /// The codecs pictures may go in, the better first: AV1, H.265, H.264,
+    /// VP8 unless set. Each side offers those it decodes, in this order,
+    /// and sends in the first of the other side's it encodes: AV1 and H.265
+    /// on a hardware encoder only, H.264 on any; VP8 is taken in, decoded
+    /// in software, and sent only from a browser. A codec left out is
     /// neither offered nor sent; without H.264 a side that has neither of
     /// the others gets no pictures. An empty list keeps the default.
     pub fn video_codecs(mut self, codecs: impl IntoIterator<Item = VideoCodec>) -> Config {
@@ -105,26 +106,35 @@ pub enum VideoCodec {
     Av1,
     H265,
     H264,
+    /// Taken in, for browsers that send it (a LiveKit room's web
+    /// publishers do by default); sent only from a browser.
+    Vp8,
 }
 
 impl VideoCodec {
     /// Every codec, the better first.
-    pub const ALL: [VideoCodec; 3] = [VideoCodec::Av1, VideoCodec::H265, VideoCodec::H264];
+    pub const ALL: [VideoCodec; 4] = [
+        VideoCodec::Av1,
+        VideoCodec::H265,
+        VideoCodec::H264,
+        VideoCodec::Vp8,
+    ];
 
-    /// Whether this side sends pictures in it: H.264 everywhere; AV1 and
-    /// H.265 natively on a hardware encoder only, in the browser where it
-    /// sends them.
+    /// Whether this side sends pictures in it: H.264 everywhere; natively
+    /// AV1 and H.265 on a hardware encoder only, VP8 never; in the browser
+    /// the others where it sends them.
     pub fn is_sent(self) -> bool {
         crate::backend::encodable(self)
     }
 
     /// Its media type, as [`Stats::codecs`](crate::Stats::codecs) names
-    /// it: `video/av1`, `video/h265`, `video/h264`.
+    /// it: `video/av1`, `video/h265`, `video/h264`, `video/vp8`.
     pub fn media_type(self) -> &'static str {
         match self {
             VideoCodec::Av1 => "video/av1",
             VideoCodec::H265 => "video/h265",
             VideoCodec::H264 => "video/h264",
+            VideoCodec::Vp8 => "video/vp8",
         }
     }
 }

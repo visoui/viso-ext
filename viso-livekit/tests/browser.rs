@@ -1,6 +1,7 @@
 //! A room shared with a browser: a page on LiveKit's own client for the
-//! web, in headless Chrome, publishes its camera and microphone and echoes
-//! data, and tells what it receives of this side's. Passed over where
+//! web, in headless Chrome, publishes its camera (in H.264, or in VP8, its
+//! default) and microphone and echoes data, and tells what it receives of
+//! this side's. Passed over where
 //! there is no Chrome (`CHROME` names one where it is not looked for), no
 //! LiveKit server, or no copy of the web client (`VISO_LIVEKIT_JS` names
 //! one, else it is fetched once and kept with the tests' build).
@@ -33,7 +34,11 @@ const LK = LivekitClient;
     const room = new LK.Room({
       adaptiveStream: false,
       dynacast: false,
-      publishDefaults: { videoCodec: "h264", backupCodec: false, simulcast: params.has("simulcast") },
+      publishDefaults: {
+        videoCodec: params.get("codec") ?? "h264",
+        backupCodec: false,
+        simulcast: params.has("simulcast"),
+      },
     });
     room.on(LK.RoomEvent.TrackSubscribed, (track, publication, participant) => {
       send("subscribed", track.kind + " " + participant.identity);
@@ -176,7 +181,9 @@ fn until<T>(room: &Room, seconds: u64, mut pick: impl FnMut(RoomEvent) -> Option
     }
 }
 
-fn a_room_with_the_web_client(simulcast: bool) {
+/// A room with the web client publishing its camera in `codec` (`h264`,
+/// `vp8`), in layers where `simulcast`.
+fn a_room_with_the_web_client(codec: &str, simulcast: bool) {
     let Some(chrome) = Chrome::find() else {
         eprintln!("no Chrome: skipped");
         return;
@@ -247,7 +254,7 @@ fn a_room_with_the_web_client(simulcast: bool) {
     let port = serve(script, tell);
     let token = server.token("web", "page");
     let mut url = format!(
-        "http://127.0.0.1:{port}/?url={}&token={token}",
+        "http://127.0.0.1:{port}/?url={}&token={token}&codec={codec}",
         server.url.replace(':', "%3A").replace('/', "%2F")
     );
     if simulcast {
@@ -269,7 +276,16 @@ fn a_room_with_the_web_client(simulcast: bool) {
                 assert_eq!(participant.identity, "page");
                 match track {
                     RemoteTrack::Audio(audio) => heard = Some(audio),
-                    RemoteTrack::Video(video) => seen = Some((publication.sid, video)),
+                    RemoteTrack::Video(video) => {
+                        assert!(
+                            publication
+                                .mime_type
+                                .eq_ignore_ascii_case(&format!("video/{codec}")),
+                            "{}",
+                            publication.mime_type
+                        );
+                        seen = Some((publication.sid, video));
+                    }
                     _ => {}
                 }
                 Some(())
@@ -357,10 +373,20 @@ fn a_room_with_the_web_client(simulcast: bool) {
 
 #[test]
 fn a_room_is_shared_with_the_web_client() {
-    a_room_with_the_web_client(false);
+    a_room_with_the_web_client("h264", false);
 }
 
 #[test]
 fn a_room_is_shared_with_the_web_client_sending_layers() {
-    a_room_with_the_web_client(true);
+    a_room_with_the_web_client("h264", true);
+}
+
+#[test]
+fn a_room_is_shared_with_the_web_client_publishing_vp8() {
+    a_room_with_the_web_client("vp8", false);
+}
+
+#[test]
+fn a_room_is_shared_with_the_web_client_sending_vp8_layers() {
+    a_room_with_the_web_client("vp8", true);
 }

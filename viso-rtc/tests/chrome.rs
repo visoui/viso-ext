@@ -42,12 +42,17 @@ const speak = async () => {
   tone.start();
   pc.addTrack(out.stream.getAudioTracks()[0], out.stream);
 };
-// With `video`, the page sends its fake camera and tells what it decodes.
+// With `video`, the page sends its fake camera and tells what it decodes;
+// with `vp8` too, it sends in VP8 alone.
 let filmed = false;
 const film = async () => {
   filmed = true;
   const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 360 } });
-  pc.addTrack(stream.getVideoTracks()[0], stream);
+  const sender = pc.addTrack(stream.getVideoTracks()[0], stream);
+  if (params.has("vp8")) {
+    const vp8 = RTCRtpReceiver.getCapabilities("video").codecs.filter((c) => c.mimeType === "video/VP8");
+    pc.getTransceivers().find((t) => t.sender === sender).setCodecPreferences(vp8);
+  }
 };
 pc.ontrack = (e) => {
   send("track", e.track.kind);
@@ -664,5 +669,40 @@ fn a_page_offers_its_camera() {
     // Added before the page's offer comes, the track goes on its section.
     let ours = session.peer.add_video(VideoInput::Pictures).unwrap();
     pictures(&session, ours);
+    session.peer.close();
+}
+
+#[test]
+fn a_page_offers_its_camera_in_vp8() {
+    let Some(session) = Session::open_with(true, "&video&vp8") else {
+        return;
+    };
+    let mut theirs: Option<RemoteVideo> = None;
+    let mut connected = false;
+    session.until("the call and the page's camera", |heard| {
+        match heard {
+            Heard::Call(Event::Video(video)) => theirs = Some(video.clone()),
+            Heard::Call(Event::State(State::Connected)) => connected = true,
+            _ => {}
+        }
+        connected && theirs.is_some()
+    });
+    let theirs = theirs.unwrap();
+    let (mut shown, mut size) = (0, None);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while shown < 30 && Instant::now() < deadline {
+        theirs.frame(|frame| {
+            shown += 1;
+            size = Some((frame.width, frame.height));
+        });
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let received = theirs.stats();
+    eprintln!("shown here {shown}, {size:?}; received {received:?}");
+    assert!(shown >= 30, "{shown} of the page's pictures shown");
+    let (w, h) = size.unwrap();
+    assert!(w >= 320 && h >= 180, "{w}x{h}");
+    let codecs = session.peer.stats().codecs;
+    assert!(codecs.iter().any(|c| c == "video/vp8"), "{codecs:?}");
     session.peer.close();
 }

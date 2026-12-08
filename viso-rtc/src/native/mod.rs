@@ -863,6 +863,7 @@ impl Peer {
                 VideoCodec::Av1 => codecs.enable_av1(true),
                 VideoCodec::H265 => codecs.enable_h265(true),
                 VideoCodec::H264 => codecs.enable_h264(true),
+                VideoCodec::Vp8 => codecs.enable_vp8(true),
             }
         }
         let mut params: Vec<_> = codecs

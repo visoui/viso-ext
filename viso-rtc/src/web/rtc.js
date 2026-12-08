@@ -48,11 +48,11 @@ function msid(sdp, mid) {
 }
 
 /** The codecs pictures may go in, by the names the Rust half gives them. */
-const NAMED = { "video/av1": "av1", "video/h265": "h265", "video/h264": "h264" };
+const NAMED = { "video/av1": "av1", "video/h265": "h265", "video/h264": "h264", "video/vp8": "vp8" };
 
 /**
  * Orders the codecs `transceiver` offers or answers as `order` names them
- * (`av1`, `h265`, `h264`), the better first, of those the browser decodes:
+ * (`av1`, `h265`, `h264`, `vp8`), the better first, of those the browser decodes:
  * a sender takes the first of the other side's it can send. H.264's
  * Constrained Baseline in packetization mode 1 leads its own; a named codec
  * left out of `order` is left out; the rest follow in the browser's order.
@@ -75,7 +75,7 @@ function preferCodecs(transceiver, order) {
   } catch {}
 }
 
-/** Whether the browser sends pictures in `name` (`av1`, `h265`, `h264`). */
+/** Whether the browser sends pictures in `name` (`av1`, `h265`, `h264`, `vp8`). */
 export function sends(name) {
   const codecs = globalThis.RTCRtpSender?.getCapabilities?.("video")?.codecs ?? [];
   return codecs.some((c) => NAMED[c.mimeType.toLowerCase()] === name);

@@ -36,7 +36,8 @@ pub(crate) struct Incoming {
     pub(crate) ts: u64,
     /// Whether it follows the last with nothing lost between.
     pub(crate) contiguous: bool,
-    /// Its codec, and its NAL units in Annex B, or AV1's OBUs.
+    /// Its codec, and its NAL units in Annex B, AV1's OBUs, or a VP8
+    /// frame.
     pub(crate) codec: Codec,
     pub(crate) data: Arc<[u8]>,
     /// When it is shown, for the call's sound; at once where `None`.
@@ -296,6 +297,7 @@ impl<A: FnMut()> Receiving<A> {
         }
         let sets = match codec {
             Codec::Av1 => ParameterSets::from_obus(&frame.data),
+            Codec::Vp8 => ParameterSets::from_vp8(&frame.data),
             _ => ParameterSets::from_annex_b(codec, &frame.data),
         };
         if let Some(sets) = sets {
@@ -305,6 +307,7 @@ impl<A: FnMut()> Receiving<A> {
         let pts = Duration::from_micros(frame.ts.wrapping_sub(first) * 100 / 9);
         let packet = match codec {
             Codec::Av1 => Packet::from_obus(&frame.data, pts),
+            Codec::Vp8 => Packet::from_vp8(&frame.data, pts),
             _ => Packet::from_annex_b(codec, &frame.data, pts),
         };
         if self.waiting && !packet.keyframe {

@@ -182,6 +182,7 @@ fn video_codec(codec: Codec) -> Option<VideoCodec> {
         Codec::Av1 => Some(VideoCodec::Av1),
         Codec::H265 => Some(VideoCodec::H265),
         Codec::H264 => Some(VideoCodec::H264),
+        Codec::Vp8 => Some(VideoCodec::Vp8),
         _ => None,
     }
 }
@@ -191,10 +192,11 @@ fn platform(codec: VideoCodec) -> viso_video::Codec {
         VideoCodec::Av1 => viso_video::Codec::Av1,
         VideoCodec::H265 => viso_video::Codec::Hevc,
         VideoCodec::H264 => viso_video::Codec::H264,
+        VideoCodec::Vp8 => viso_video::Codec::Vp8,
     }
 }
 
-/// The codecs of `wanted` this side decodes, in its order: H.264
+/// The codecs of `wanted` this side decodes, in its order: H.264 and VP8
 /// everywhere, the others where the platform decodes them.
 pub(super) fn decoded(wanted: &[VideoCodec]) -> Vec<VideoCodec> {
     wanted
@@ -205,7 +207,7 @@ pub(super) fn decoded(wanted: &[VideoCodec]) -> Vec<VideoCodec> {
 }
 
 /// The codecs of `wanted` this side sends pictures in, in its order:
-/// H.264 everywhere, the others on a hardware encoder only.
+/// H.264 everywhere, AV1 and H.265 on a hardware encoder only, VP8 never.
 pub(super) fn encoded(wanted: &[VideoCodec]) -> Vec<VideoCodec> {
     wanted
         .iter()
@@ -244,6 +246,7 @@ fn send_pts<'a>(
                     let idc = profile_idc(found)?;
                     (*pt, Format::H264(profile_of(idc)), idc)
                 }
+                VideoCodec::Vp8 => return None,
             })
         })
 }

@@ -77,10 +77,11 @@ a thread of the room's own. The futures need no async runtime. In the
 browser the same client runs on the page: its peer connections are the
 browser's, through `viso-rtc`'s web backend, its signal the page's
 WebSocket, and it is driven on the page's event loop. Browsers on
-LiveKit's web client share the room, publishing in a codec this side
-decodes: H.264 (`videoCodec: "h264"`), AV1 or H.265 where this device
-decodes them, or AV1 with H.264 as its backup (`backupCodec`, which
-that client honours with `dynacast` on).
+LiveKit's web client share the room publishing as they will: in VP8,
+their default, decoded here in software on every platform; in H.264
+(`videoCodec: "h264"`); in AV1 or H.265 where this device decodes them;
+or in AV1 with H.264 as its backup (`backupCodec`, which that client
+honours with `dynacast` on).
 
 [LiveKit]: https://livekit.io
 
