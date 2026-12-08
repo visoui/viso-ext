@@ -18,6 +18,7 @@ members = [
     "viso-dir",
     "viso-file-picker",
     "viso-geolocator",
+    "viso-hotkey",
     "viso-livekit",
     "viso-local-notification",
     "viso-map-build",
@@ -152,6 +153,7 @@ web-time = "1.1"
 
 # Linux
 zbus = { version = "5.19", default-features = false }
+x11rb = "0.14"
 libc = "0.2.191"
 
 # Windows

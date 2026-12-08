@@ -1,0 +1,18 @@
+{
+  "format": "viso-natives",
+  "version": 1,
+  "libraries": [
+    {"path":"viso::hotkey","version":1,"derives":[],"session":null,
+      "functions": [
+        {"name":"register","kind":"task","params":[{"name":"chord","ty":{"Prelude":"KeyChord"}},{"name":"description","ty":"String"}],"ret":{"Result":["I64","String"]},"capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false},
+        {"name":"unregister","kind":"action","params":[{"name":"id","ty":"I64"}],"ret":"Unit","capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false},
+        {"name":"next_press","kind":"task","params":[{"name":"seen","ty":"I64"}],"ret":{"Value":"viso::hotkey::HotkeyPress"},"capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false},
+        {"name":"text","kind":"fn","params":[{"name":"chord","ty":{"Prelude":"KeyChord"}}],"ret":"String","capabilities":[],"thread":"any","deterministic":true,"pure":true,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"cross_platform","presentation":false,"debug_draw":false},
+        {"name":"supported","kind":"fn","params":[],"ret":"Bool","capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false}
+      ],
+      "types": [
+        {"name":"HotkeyPress","variants":[],"ownership":"shared","thread":"any","value":true,"fields":[{"name":"number","ty":"I64"},{"name":"id","ty":"I64"}], "methods": []}
+      ]
+    }
+  ]
+}

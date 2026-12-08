@@ -1,0 +1,60 @@
+[package]
+name = "viso-hotkey"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/viso-hotkey"
+readme = "README.md"
+description = "Global hotkeys for Viso apps: a key the app hears whatever program has the keyboard, on macOS, Windows, X11 and the Wayland portal"
+keywords = ["viso", "hotkey", "shortcut", "keyboard", "global"]
+categories.workspace = true
+
+[features]
+default = ["x11", "portal"]
+# Linux and the BSDs on X11: a grab of the key on the root window.
+x11 = ["dep:x11rb"]
+# Linux and the BSDs on Wayland: the desktop portal's global shortcuts on
+# the session bus.
+portal = ["dep:zbus"]
+# Hotkeys from the chord a `HotkeyEditor` records and a view's `KeyChord`.
+viso = ["dep:viso"]
+# The `viso::hotkey` library for `.vs` views.
+dsl = ["viso"]
+
+[dependencies]
+viso-common.workspace = true
+viso = { workspace = true, optional = true }
+
+# Carbon's hot keys, on the main thread.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+dispatch2.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))'.dependencies]
+x11rb = { workspace = true, optional = true }
+zbus = { workspace = true, optional = true, features = ["blocking-api", "async-io"] }
+
+[dev-dependencies]
+# The library's tests drive a `.vs` view headless; the glyph rasterizer is
+# what an app's defaults would bring.
+viso = { workspace = true, features = ["headless", "rasterizer"] }
+
+# The `.vs` library, described to tools in `natives.json`.
+[package.metadata.viso.natives]
+schema = "natives.json"
+library = "NATIVES"
+feature = "dsl"
+
+[package.metadata.docs.rs]
+features = ["dsl", "viso/rasterizer"]
