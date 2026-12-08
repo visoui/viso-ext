@@ -1,0 +1,19 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- A Live Activity's ongoing notification, and on Android 16 its
+         promotion to the status bar's chip. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
+    <application>
+        <!-- The crate's widget; an app that draws its own sets
+             `viso_widget_enabled` to false in its android/res/values. -->
+        <receiver android:name="dev.viso.homewidget.VisoWidgetProvider"
+            android:enabled="@bool/viso_widget_enabled"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider"
+                android:resource="@xml/viso_widget_info" />
+        </receiver>
+    </application>
+</manifest>

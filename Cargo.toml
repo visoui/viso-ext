@@ -21,6 +21,7 @@ members = [
     "viso-file-picker",
     "viso-geolocator",
     "viso-hotkey",
+    "viso-home-widget",
     "viso-iap",
     "viso-livekit",
     "viso-local-notification",

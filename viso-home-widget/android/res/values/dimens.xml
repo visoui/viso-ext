@@ -1,0 +1,4 @@
+<resources>
+    <dimen name="viso_widget_radius">16dp</dimen>
+    <dimen name="viso_widget_padding">16dp</dimen>
+</resources>

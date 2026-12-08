@@ -1,0 +1,5 @@
+<resources>
+    <!-- What the widget picker says of the widget; the app's own
+         android/res/values may say it instead. -->
+    <string name="viso_widget_description">What the app shows here</string>
+</resources>

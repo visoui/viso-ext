@@ -1,0 +1,55 @@
+[package]
+name = "viso-home-widget"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/viso-home-widget"
+readme = "README.md"
+description = "Home-screen widgets and Live Activities for Viso apps: what the app's widget shows and when, with no Swift or Kotlin of the app's own (WidgetKit, ActivityKit, AppWidgetProvider)"
+keywords = ["viso", "widget", "widgetkit", "live-activities", "appwidget"]
+categories.workspace = true
+
+[features]
+default = ["template"]
+# The widget the crate draws: on iOS the `VisoWidget` extension the app
+# carries. Without it the app carries its own, reading what the crate writes.
+template = []
+# The `viso::home_widget` library for `.vs` views.
+dsl = ["dep:viso"]
+
+[dependencies]
+viso-common.workspace = true
+viso = { workspace = true, optional = true }
+# What is written for the widget, and what the system's half answers.
+serde_json.workspace = true
+
+# On Android, the crate's Java, which the app's APK carries; reached through
+# the framework's context from `viso-android-env`.
+[target.'cfg(target_os = "android")'.dependencies]
+jni-sys.workspace = true
+viso-android-env.workspace = true
+
+[dev-dependencies]
+# The library's tests drive a `.vs` view headless; the glyph rasterizer is
+# what an app's defaults would bring.
+viso = { workspace = true, features = ["headless", "rasterizer"] }
+
+# The extension under `ios/extensions/`, carried only with `template`.
+[package.metadata.viso.extensions]
+VisoWidget = { feature = "template" }
+
+# The Java package of the `R` class the crate's Java reads its resources by.
+[package.metadata.viso.android]
+namespace = "dev.viso.homewidget"
+
+# The `.vs` library, described to tools in `natives.json`.
+[package.metadata.viso.natives]
+schema = "natives.json"
+library = "NATIVES"
+feature = "dsl"
+
+[package.metadata.docs.rs]
+features = ["dsl", "viso/rasterizer"]

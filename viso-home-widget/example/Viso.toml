@@ -1,0 +1,8 @@
+[package]
+name = "steps"
+display_name = "Steps"
+bundle_id = "dev.viso.examples.steps"
+version = "0.1.0"
+
+[package.links]
+schemes = ["steps"]

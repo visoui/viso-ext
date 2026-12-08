@@ -1,0 +1,20 @@
+{
+  "format": "viso-natives",
+  "version": 1,
+  "libraries": [
+    {"path":"viso::home_widget","version":1,"derives":[],"session":null,
+      "functions": [
+        {"name":"now","kind":"action","params":[],"ret":"I64","capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false},
+        {"name":"show_widget","kind":"task","params":[{"name":"title","ty":"String"},{"name":"value","ty":"String"},{"name":"subtitle","ty":"String"},{"name":"link","ty":"String"},{"name":"background","ty":"String"},{"name":"foreground","ty":"String"}],"ret":{"Result":["Unit","String"]},"capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false},
+        {"name":"clear_widget","kind":"task","params":[],"ret":{"Result":["Unit","String"]},"capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false},
+        {"name":"placed_widgets","kind":"task","params":[],"ret":{"Result":[{"List":"String"},"String"]},"capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false},
+        {"name":"pin_widget","kind":"task","params":[],"ret":{"Result":["Bool","String"]},"capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false},
+        {"name":"start_activity","kind":"task","params":[{"name":"name","ty":"String"},{"name":"title","ty":"String"},{"name":"value","ty":"String"},{"name":"subtitle","ty":"String"},{"name":"progress","ty":"F64"},{"name":"ends","ty":"I64"}],"ret":{"Result":["String","String"]},"capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false},
+        {"name":"update_activity","kind":"task","params":[{"name":"id","ty":"String"},{"name":"title","ty":"String"},{"name":"value","ty":"String"},{"name":"subtitle","ty":"String"},{"name":"progress","ty":"F64"},{"name":"ends","ty":"I64"}],"ret":{"Result":["Unit","String"]},"capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false},
+        {"name":"end_activity","kind":"task","params":[{"name":"id","ty":"String"},{"name":"immediately","ty":"Bool"}],"ret":{"Result":["Unit","String"]},"capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false},
+        {"name":"running_activities","kind":"task","params":[],"ret":{"Result":[{"List":"String"},"String"]},"capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false}
+      ],
+      "types": []
+    }
+  ]
+}

@@ -56,6 +56,7 @@ Platforms: **mac** macOS · **iOS** · **And** Android · **Win** Windows ·
 | [`viso-share`](viso-share) | The system share sheet | mac · iOS · And · Win · Lin · Web |
 | [`viso-file-picker`](viso-file-picker) | Native open and save dialogs, photo and video pickers | mac · iOS · And · Win · Lin · Web |
 | [`viso-local-notification`](viso-local-notification) | Local notifications and their permission | mac · iOS · And · Win · Lin · Web |
+| [`viso-home-widget`](viso-home-widget) | Home-screen widgets and Live Activities: what the app's widget shows and when, something under way on the Lock Screen and in the Dynamic Island (WidgetKit, ActivityKit, app widgets) | iOS · And |
 | [`viso-auth`](viso-auth) | Biometric checks: Touch ID, Face ID, Windows Hello, BiometricPrompt, fprintd, WebAuthn | mac · iOS · And · Win · Lin · Web |
 | [`viso-auth-web`](viso-auth-web) | OAuth and SSO through a system browser session | iOS |
 | [`viso-open`](viso-open) | Open a URI in the app that handles it | mac · iOS · And · Win · Lin |

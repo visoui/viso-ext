@@ -1,0 +1,4 @@
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <corners android:radius="@dimen/viso_widget_radius" />
+    <solid android:color="@color/viso_widget_background" />
+</shape>

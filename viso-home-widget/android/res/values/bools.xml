@@ -1,0 +1,5 @@
+<resources>
+    <!-- Whether the crate's widget is offered; false in an app that draws
+         its own. -->
+    <bool name="viso_widget_enabled">true</bool>
+</resources>

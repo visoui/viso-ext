@@ -1,0 +1,19 @@
+[package]
+name = "viso-home-widget-example"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# The app's widget: a picture with a timeline the system switches while the
+# app is not running, then what the view shows, and a Live Activity the
+# view starts, moves on and ends.
+[dependencies]
+viso = { path = "../../../viso/crates/viso" }
+viso-home-widget = { path = "..", features = ["dsl"] }
+
+# An app of its own, outside the extensions' workspace.
+[workspace]
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
