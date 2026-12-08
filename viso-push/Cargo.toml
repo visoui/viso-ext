@@ -12,8 +12,13 @@ description = "Push notifications for Viso apps: the device's push token and the
 keywords = ["viso", "push", "apns", "fcm", "notifications"]
 categories.workspace = true
 
+[features]
+# The `viso::push` library for `.vs` views.
+dsl = ["dep:viso"]
+
 [dependencies]
 viso-common.workspace = true
+viso = { workspace = true, optional = true }
 
 # APNs, through the app delegate and the notification center's delegate.
 [target.'cfg(target_vendor = "apple")'.dependencies]
@@ -65,3 +70,19 @@ web-sys = { version = "0.3", features = [
     "Url",
     "Window",
 ] }
+
+[dev-dependencies]
+# The library's tests drive a `.vs` view headless; the glyph rasterizer is
+# what an app's defaults would bring.
+viso = { workspace = true, features = ["headless", "rasterizer"] }
+
+# The `.vs` library, described to tools in `natives.json`.
+[package.metadata.viso.natives]
+schema = "natives.json"
+library = "NATIVES"
+feature = "dsl"
+
+# docs.rs documents the `.vs` library too; the facade needs a glyph
+# rasterizer, which an app's defaults bring.
+[package.metadata.docs.rs]
+features = ["dsl", "viso/rasterizer"]

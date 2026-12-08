@@ -67,6 +67,9 @@ viso-handle = { version = "0.1.0", path = "../viso/crates/handle" }
 viso-math = { version = "0.1.0", path = "../viso/crates/math" }
 viso-media = { version = "0.1.0", path = "../viso/crates/media" }
 viso-render = { version = "0.1.0", path = "../viso/crates/render" }
+# The facade, for a plugin's `.vs` library (its `dsl` feature): without its
+# defaults, which the app chooses.
+viso = { version = "0.1.0", path = "../viso/crates/viso", default-features = false }
 viso-xr = { version = "0.1.0", path = "../viso/extras/xr" }
 uuid = "1.29"
 bitflags = "2.13"

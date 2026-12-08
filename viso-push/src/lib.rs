@@ -23,6 +23,10 @@
 //! with [`Reply::try_take`]. [`Messages`] is a stream read the same ways.
 //! [`Push::mock`] answers from a script and delivers what a test pushes.
 //!
+//! With the `dsl` feature, [`dsl`] is the `viso::push` library `.vs`
+//! views import: they register and read the messages with no Rust of the
+//! app's own.
+//!
 //! A message whose data has a `link` ([`Message::link`]) opens the app
 //! with it when the user opens its notification, as any link of a scheme
 //! or host the app declares does: it reaches `Application::on_open_url`
@@ -75,6 +79,8 @@
 //!   the Partner Center, which a Viso app is not: unsupported.
 
 mod config;
+#[cfg(feature = "dsl")]
+pub mod dsl;
 mod feed;
 mod message;
 mod mock;
@@ -82,6 +88,8 @@ mod os;
 mod push;
 
 pub use config::{Config, Firebase};
+#[cfg(feature = "dsl")]
+pub use dsl::NATIVES;
 pub use feed::{Messages, Next};
 pub use message::Message;
 pub use mock::{Call, Mock};

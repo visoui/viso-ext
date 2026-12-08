@@ -40,6 +40,53 @@ message pushed while the app is in the foreground, and the one the user
 opens from its notification; it starts with those that came before the app
 asked. `Push::mock` answers from a script and delivers what a test pushes.
 
+## In `.vs`
+
+With the `dsl` feature, views import `viso::push` and need no Rust of the
+app's own:
+
+```toml
+[dependencies]
+viso-push = { version = "0.1", features = ["dsl"] }
+```
+
+```vs
+import viso::push::{PushMessage, register, next_message, field}
+
+export component Inbox {
+    state last: Option<PushMessage> = None
+
+    task signup() -> Result<String, String> {
+        await register(Some("BN4G…"), None)   // the VAPID key; on Android `Some(firebase(..))`
+    }
+
+    task follow(seen: I64) -> PushMessage {
+        await next_message(seen)
+    }
+
+    action watch(seen: I64) {
+        start follow(seen) as following {
+            success (m) { last = Some(m); watch(m.number) }
+        }
+    }
+    // …
+}
+```
+
+| Function | Kind | Does |
+|---|---|---|
+| `register(vapid_key: Option<String>, firebase: Option<Firebase>) -> Result<String, String>` | task | The token, or why there is none |
+| `unregister() -> Result<(), String>` | task | Withdraws the token |
+| `firebase(project_id, app_id, api_key, sender_id) -> Firebase` | pure | A Firebase project, from `google-services.json` |
+| `next_message(seen: I64) -> PushMessage` | task | The first message numbered past `seen`, once it comes |
+| `field(message: PushMessage, key: String) -> Option<String>` | pure | The value of the message's data for `key` |
+
+A `PushMessage` has `number` (from 1, in the order they came), `title`,
+`body`, `link` (each an `Option<String>`), `opened` and `data` (a list of
+`PushField { key, value }`). The newest 64 are kept, so each view reads
+every message from where it last saw. `viso_push::dsl::use_push(Push::mock(&mock))`
+puts a mock in place for a headless test.
+
 ## Links
 
 A message whose data has a `link` (`myapp://chat/42`, or a universal link

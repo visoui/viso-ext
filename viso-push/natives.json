@@ -1,0 +1,20 @@
+{
+  "format": "viso-natives",
+  "version": 1,
+  "libraries": [
+    {"path":"viso::push","version":1,"derives":[],"session":null,
+      "functions": [
+        {"name":"register","kind":"task","params":[{"name":"vapid_key","ty":{"Option":"String"}},{"name":"firebase","ty":{"Option":{"Value":"viso::push::Firebase"}}}],"ret":{"Result":["String","String"]},"capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false},
+        {"name":"firebase","kind":"fn","params":[{"name":"project_id","ty":"String"},{"name":"app_id","ty":"String"},{"name":"api_key","ty":"String"},{"name":"sender_id","ty":"String"}],"ret":{"Value":"viso::push::Firebase"},"capabilities":[],"thread":"any","deterministic":true,"pure":true,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"cross_platform","presentation":false,"debug_draw":false},
+        {"name":"unregister","kind":"task","params":[],"ret":{"Result":["Unit","String"]},"capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false},
+        {"name":"next_message","kind":"task","params":[{"name":"seen","ty":"I64"}],"ret":{"Value":"viso::push::PushMessage"},"capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false},
+        {"name":"field","kind":"fn","params":[{"name":"message","ty":{"Value":"viso::push::PushMessage"}},{"name":"key","ty":"String"}],"ret":{"Option":"String"},"capabilities":[],"thread":"any","deterministic":true,"pure":true,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"cross_platform","presentation":false,"debug_draw":false}
+      ],
+      "types": [
+        {"name":"Firebase","variants":[],"ownership":"shared","thread":"any","value":true,"fields":[{"name":"project_id","ty":"String"},{"name":"app_id","ty":"String"},{"name":"api_key","ty":"String"},{"name":"sender_id","ty":"String"}], "methods": []},
+        {"name":"PushMessage","variants":[],"ownership":"shared","thread":"any","value":true,"fields":[{"name":"number","ty":"I64"},{"name":"title","ty":{"Option":"String"}},{"name":"body","ty":{"Option":"String"}},{"name":"link","ty":{"Option":"String"}},{"name":"opened","ty":"Bool"},{"name":"data","ty":{"List":{"Value":"viso::push::PushField"}}}], "methods": []},
+        {"name":"PushField","variants":[],"ownership":"shared","thread":"any","value":true,"fields":[{"name":"key","ty":"String"},{"name":"value","ty":"String"}], "methods": []}
+      ]
+    }
+  ]
+}
