@@ -9,12 +9,34 @@ use jni::{
     strings::JNIStr,
 };
 
+/// The app's own folders: its data folder as home, its cache, and its
+/// files folder for the rest. An app reaches no folder outside its own.
 pub fn base_dirs() -> Option<BaseDirs> {
-    todo!()
+    viso_android_env::with_application(|env, context| {
+        let home_dir = get_path_from_fn(env, context, jni::jni_str!("getDataDir"))?;
+        let cache_dir = get_path_from_fn(env, context, jni::jni_str!("getCacheDir"))?;
+        let files = get_path_from_fn(env, context, jni::jni_str!("getFilesDir"))?;
+        Some(BaseDirs {
+            home_dir,
+            cache_dir,
+            config_dir: files.clone(),
+            config_local_dir: files.clone(),
+            data_dir: files.clone(),
+            data_local_dir: files.clone(),
+            executable_dir: None,
+            preference_dir: files,
+            runtime_dir: None,
+            state_dir: None,
+        })
+    })
+    .ok()
+    .flatten()
 }
 
+/// None: the user's shared folders are reached through the system's
+/// pickers, not by path.
 pub fn user_dirs() -> Option<UserDirs> {
-    todo!()
+    None
 }
 
 pub fn project_dirs_from_path(project_path: PathBuf) -> Option<ProjectDirs> {
