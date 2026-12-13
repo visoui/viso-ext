@@ -291,7 +291,15 @@ pub fn sequence(obu: &[u8]) -> Option<Sequence> {
 
 /// The AV1 decoder configuration record (`av1C`) of the sequence header
 /// OBU `obu`, the OBU itself its configuration.
-#[cfg_attr(target_os = "windows", allow(dead_code))]
+#[cfg_attr(
+    not(any(
+        target_vendor = "apple",
+        target_os = "android",
+        target_os = "linux",
+        test
+    )),
+    allow(dead_code)
+)]
 pub fn av1_config(obu: &[u8]) -> Option<Vec<u8>> {
     let h = header(obu)?;
     let mut out = vec![

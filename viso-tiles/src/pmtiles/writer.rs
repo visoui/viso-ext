@@ -31,7 +31,7 @@ pub struct WriteStats {
 
 /// Writes a PMTiles archive. Tiles may come in any order; the archive is
 /// marked clustered when they came in tile-id order, as a pipeline sorted
-/// by [`tile_id`](crate::tile_id) delivers them. Contents are stored
+/// by [`tile_id`](crate::tile_id()) delivers them. Contents are stored
 /// verbatim, compressed as [`TileInfo::tile_compression`] says.
 pub struct PmtilesWriter {
     path: PathBuf,

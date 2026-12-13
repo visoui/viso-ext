@@ -307,6 +307,7 @@ impl Database {
     }
 
     /// Brings it to the last of `migrations`, answering it.
+    #[cfg_attr(all(target_arch = "wasm32", not(feature = "dsl")), allow(dead_code))]
     pub(crate) fn migrate(&self, migrations: &[&str]) -> Pending<Database> {
         #[cfg(not(target_arch = "wasm32"))]
         {
