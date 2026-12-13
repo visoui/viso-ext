@@ -27,7 +27,7 @@ json = ["dep:serde", "dep:serde_json"]
 webtransport = ["dep:bytes", "dep:quinn", "dep:rustls", "dep:rustls-platform-verifier", "dep:tokio"]
 
 [dependencies]
-asun = { version = "1.2", optional = true }
+asun = { version = "1.3", optional = true }
 serde = { version = "1", optional = true }
 serde_json = { version = "1", optional = true }
 
@@ -85,7 +85,7 @@ wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
 
 [dev-dependencies]
-asun = "1.2"
+asun = "1.3"
 serde = { version = "1", features = ["derive"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 wtransport = { workspace = true, features = ["ring", "self-signed"] }

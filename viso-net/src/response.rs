@@ -148,7 +148,10 @@ impl Response {
 
     /// The body as ASUN of `Vec<T>`, a row at a time: each row decodes as
     /// soon as its bytes are in, so a long list shows before it has all
-    /// come and is never held whole.
+    /// come and is never held whole. Each text row is decoded on its own,
+    /// so a column whose values change kind from one row to the next (a
+    /// number, then a string) is not refused as [`Response::asun`] refuses
+    /// it.
     #[cfg(feature = "asun")]
     pub fn asun_rows<T>(self) -> crate::AsunRows<T>
     where
