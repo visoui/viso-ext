@@ -138,7 +138,7 @@ impl Application for Share {
         let line = line.expect("built");
         let cell = status.borrow().cell;
         cx.structure(move |s| {
-            s.store.add_structure_hook([cell.id()], move |s, _| {
+            s.store.add_structure_hook(line, [cell.id()], move |s, _| {
                 s.store.set_text(line, text_of(14.0, &status.borrow().text));
             });
         });

@@ -179,7 +179,7 @@ impl RustWidget for CodeScanner {
         self.shown.borrow_mut().overlay = overlay;
         let shared: Weak<RefCell<Shown>> = Rc::downgrade(&self.shown);
         cx.structure(|s| {
-            s.store.add_structure_hook([revision], move |s, _| {
+            s.store.add_structure_hook(node, [revision], move |s, _| {
                 if let Some(shown) = shared.upgrade() {
                     shown.borrow_mut().show(s);
                 }
