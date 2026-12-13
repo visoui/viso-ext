@@ -1,6 +1,6 @@
 [package]
 name = "viso-map-build"
-version.workspace = true
+version = "0.1.1"
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
@@ -17,5 +17,5 @@ name = "viso-map-build"
 path = "src/main.rs"
 
 [dependencies]
-viso-tiles = { path = "../viso-tiles", version = "0.1.0" }
+viso-tiles = { path = "../viso-tiles", version = "0.1.1" }
 viso-map-nav = { path = "../viso-map-nav", version = "0.1.0" }

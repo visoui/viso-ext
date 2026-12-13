@@ -1,6 +1,6 @@
 [package]
 name = "viso-tiles"
-version.workspace = true
+version = "0.1.1"
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
@@ -14,7 +14,7 @@ categories.workspace = true
 
 [dependencies]
 viso-common.workspace = true
-viso-net = { path = "../viso-net", version = "0.1.0", default-features = false }
+viso-net = { path = "../viso-net", version = "0.1.1", default-features = false }
 # Deflate for gzip-compressed tiles and directories, in pure Rust.
 miniz_oxide = "0.9"
 # Brotli and Zstandard decoders for tiles and directories, in pure Rust.
