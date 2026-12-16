@@ -153,7 +153,7 @@ its manifest.
 
 ```toml
 [dependencies]
-viso-ble = "0.1"
+viso-ble = "0.2"
 ```
 
 ## License

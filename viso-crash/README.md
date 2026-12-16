@@ -88,7 +88,7 @@ reports to the user: `reports`, `send`, `discard`, `breadcrumb` and
 
 ```toml
 [dependencies]
-viso-crash = "0.1"
+viso-crash = "0.2"
 ```
 
 ## License

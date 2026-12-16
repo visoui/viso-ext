@@ -147,7 +147,7 @@ Android's MediaStore behavior is documented here:
 
 ```toml
 [dependencies]
-viso-share = "0.1"
+viso-share = "0.2"
 ```
 
 ## License

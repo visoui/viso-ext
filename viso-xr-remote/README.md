@@ -43,7 +43,7 @@ loop {
 
 ```toml
 [dependencies]
-viso-xr-remote = "0.1"
+viso-xr-remote = "0.2"
 ```
 
 ## License

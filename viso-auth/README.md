@@ -57,7 +57,7 @@ biometrics = "Unlocks your notes"
 
 ```toml
 [dependencies]
-viso-auth = "0.1"
+viso-auth = "0.2"
 ```
 
 ## License

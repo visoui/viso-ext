@@ -61,7 +61,7 @@ the app's own:
 
 ```toml
 [dependencies]
-viso-calendar = { version = "0.1", features = ["dsl"] }
+viso-calendar = { version = "0.2", features = ["dsl"] }
 ```
 
 ```vs
@@ -169,7 +169,7 @@ the open reminders and adds one of each.
 
 ```toml
 [dependencies]
-viso-calendar = "0.1"
+viso-calendar = "0.2"
 ```
 
 ## License

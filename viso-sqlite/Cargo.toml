@@ -23,7 +23,7 @@ viso = { workspace = true, optional = true }
 # SQLite itself, compiled into the app, and where the app keeps its data.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 rusqlite.workspace = true
-viso-dir = { path = "../viso-dir", version = "0.1.0" }
+viso-dir = { path = "../viso-dir", version = "0.2.0" }
 
 [dev-dependencies]
 # The library's tests drive a `.vs` view headless; the glyph rasterizer is

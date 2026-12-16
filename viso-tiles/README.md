@@ -115,7 +115,7 @@ laptop:
 
 ```toml
 [dependencies]
-viso-tiles = "0.1"
+viso-tiles = "0.2"
 ```
 
 ## License

@@ -210,7 +210,7 @@ draw the app's widgets again.
 
 ```toml
 [dependencies]
-viso-home-widget = "0.1"
+viso-home-widget = "0.2"
 ```
 
 ## License

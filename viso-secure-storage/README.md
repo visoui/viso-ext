@@ -63,7 +63,7 @@ the real OS store with a throwaway app id and removes the entry afterwards.
 
 ```toml
 [dependencies]
-viso-secure-storage = "0.1"
+viso-secure-storage = "0.2"
 ```
 
 ## License

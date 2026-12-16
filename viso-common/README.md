@@ -12,7 +12,7 @@ the user's leave for a guarded capability stands.
 
 ```toml
 [dependencies]
-viso-common = "0.1"
+viso-common = "0.2"
 ```
 
 ## License

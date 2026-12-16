@@ -222,7 +222,7 @@ that come within a minute.
 
 ```toml
 [dependencies]
-viso-local-notification = "0.1"
+viso-local-notification = "0.2"
 ```
 
 ## License

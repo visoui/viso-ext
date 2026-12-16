@@ -18,7 +18,7 @@ categories.workspace = true
 [dependencies]
 viso-xr.workspace = true
 viso-math = { workspace = true, features = ["std"] }
-viso-video = { path = "../viso-video", version = "0.1.0" }
+viso-video = { path = "../viso-video", version = "0.2.0" }
 viso-render.workspace = true
 
 # The headset's side shows the frames in an OpenXR session.

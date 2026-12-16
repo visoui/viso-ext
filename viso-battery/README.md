@@ -105,7 +105,7 @@ variable that lives as long as you need the updates.
 
 ```toml
 [dependencies]
-viso-battery = "0.1"
+viso-battery = "0.2"
 ```
 
 ## License

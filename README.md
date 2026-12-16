@@ -91,8 +91,8 @@ Add it to the app's `Cargo.toml`:
 
 ```toml
 [dependencies]
-viso-net = { version = "0.1", features = ["json"] }
-viso-secure-storage = "0.1"
+viso-net = { version = "0.2", features = ["json"] }
+viso-secure-storage = "0.2"
 ```
 
 Name why the app asks for what the OS guards, under

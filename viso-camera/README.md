@@ -43,7 +43,7 @@ let tap = viso_camera::tap(move |frame| {
 
 ```toml
 [dependencies]
-viso-camera = "0.1"
+viso-camera = "0.2"
 ```
 
 ## License

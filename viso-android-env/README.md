@@ -39,7 +39,7 @@ Some UI toolkits perform this initialization automatically, often through [`ndk-
 
 ```toml
 [dependencies]
-viso-android-env = "0.1"
+viso-android-env = "0.2"
 ```
 
 ## License

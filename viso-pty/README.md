@@ -24,7 +24,7 @@ left holding the terminal have exited.
 
 ```toml
 [dependencies]
-viso-pty = "0.1"
+viso-pty = "0.2"
 ```
 
 ## License

@@ -64,7 +64,7 @@ app's own:
 
 ```toml
 [dependencies]
-viso-iap = { version = "0.1", features = ["dsl"] }
+viso-iap = { version = "0.2", features = ["dsl"] }
 ```
 
 ```vs
@@ -132,7 +132,7 @@ hands over, numbered from 1.
 
 ```toml
 [dependencies]
-viso-iap = "0.1"
+viso-iap = "0.2"
 ```
 
 ## License

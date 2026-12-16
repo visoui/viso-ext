@@ -84,7 +84,7 @@ answers `Denied`, asking no one, except in a browser, which asks itself.
 
 ```toml
 [dependencies]
-viso-geolocator = "0.1"
+viso-geolocator = "0.2"
 ```
 
 ## License

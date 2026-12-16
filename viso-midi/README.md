@@ -28,7 +28,7 @@ at its input, for tests.
 
 ```toml
 [dependencies]
-viso-midi = "0.1"
+viso-midi = "0.2"
 ```
 
 ## License

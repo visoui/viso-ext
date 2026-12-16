@@ -44,7 +44,7 @@ app's own:
 
 ```toml
 [dependencies]
-viso-scanner = { version = "0.1", features = ["dsl"] }
+viso-scanner = { version = "0.2", features = ["dsl"] }
 ```
 
 ```vs
@@ -136,7 +136,7 @@ the top.
 
 ```toml
 [dependencies]
-viso-scanner = "0.1"
+viso-scanner = "0.2"
 ```
 
 ## License

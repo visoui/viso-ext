@@ -56,7 +56,7 @@ Uri::new("https://www.google.com")
 
 ```toml
 [dependencies]
-viso-open = "0.1"
+viso-open = "0.2"
 ```
 
 ## License

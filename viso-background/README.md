@@ -102,7 +102,7 @@ The app lists only its own task ids, in its own `ios/Info.plist` beside its
 
 ```toml
 [dependencies]
-viso-background = "0.1"
+viso-background = "0.2"
 ```
 
 ## License

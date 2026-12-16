@@ -84,7 +84,7 @@ camera = "Shows you in video calls"
 
 ```toml
 [dependencies]
-viso-call = "0.1"
+viso-call = "0.2"
 ```
 
 ## License

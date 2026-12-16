@@ -203,7 +203,7 @@ matrices; the bench keeps both kinds measurable against the searches.
 
 ```toml
 [dependencies]
-viso-map-nav = "0.1"
+viso-map-nav = "0.2"
 ```
 
 ## License

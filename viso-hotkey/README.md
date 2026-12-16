@@ -44,7 +44,7 @@ prelude `KeyChord`:
 
 ```toml
 [dependencies]
-viso-hotkey = { version = "0.1", features = ["dsl"] }
+viso-hotkey = { version = "0.2", features = ["dsl"] }
 ```
 
 ```vs
@@ -94,7 +94,7 @@ lets one go.
 
 ```toml
 [dependencies]
-viso-hotkey = "0.1"
+viso-hotkey = "0.2"
 ```
 
 ## License

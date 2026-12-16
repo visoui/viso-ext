@@ -69,7 +69,7 @@ first so the dialog is a sheet on it.
 
 ```toml
 [dependencies]
-viso-print = "0.1"
+viso-print = "0.2"
 ```
 
 ## License
