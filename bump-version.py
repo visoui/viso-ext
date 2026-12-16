@@ -10,10 +10,16 @@ becomes the new one, except under vendor/, which keeps its own. Every
 requirement on these crates follows, in this repository and in the
 sibling checkout (viso beside viso-ext): `{ path = ..., version = ... }`
 entries, plain `name = "x.y"` ones, dotted `[dependencies.name]` tables,
-`package = ` renames, and the `toml` snippets of README files. A
-requirement keeps its operator and its precision: "0.1" becomes "0.2",
-"=0.1.0" becomes "=0.2.0". Then each Cargo.lock of both checkouts is
-refreshed, so none still records the old versions.
+`package = ` renames, and the `toml` snippets and inline code of README
+files. A requirement keeps its operator and its precision: "0.1" becomes
+"0.2", "=0.1.0" becomes "=0.2.0". Then each Cargo.lock of both checkouts
+is refreshed, so none still records the old versions.
+
+The viso-website checkout beside them follows too: the snippets of every
+page but the blog's, whose posts keep the versions they were written for,
+and, for viso, the release the site presents (docs/.vitepress/release.ts).
+The lines of its pages that still name one of these crates with an old
+version, such as sample output, are listed to be edited by hand.
 """
 
 import os
@@ -23,6 +29,8 @@ import sys
 from pathlib import Path
 
 SIBLINGS = ("viso", "viso-ext")
+WEBSITE = "viso-website"
+RELEASE_FILE = Path("docs/.vitepress/release.ts")
 SKIP_DIRS = {"target", "vendor", "node_modules"}
 DEP_TABLES = {
     "dependencies",
@@ -38,6 +46,9 @@ VERSION_FIELD = re.compile(r'(?<![\w-])(version\s*=\s*")([^"]*)(")')
 PACKAGE_FIELD = re.compile(r'(?<![\w-])package\s*=\s*"([^"]+)"')
 STRING_VALUE = re.compile(r'^(")([^"]*)(")')
 REQUIREMENT = re.compile(r"^(\s*(?:\^|~|=|>=|<=|>|<)?\s*)(\d[0-9A-Za-z.+-]*)\s*$")
+INLINE_CODE = re.compile(r"`([^`]+)`")
+FENCE = re.compile(r"^\s*(`{3,}|~{3,})([^`]*)$")
+RELEASE = re.compile(r'(RELEASE\s*=\s*")([^"]*)(")')
 
 
 def normalize(text):
@@ -55,6 +66,19 @@ def manifests(root):
         )
         for name in filenames:
             if name in ("Cargo.toml", "README.md", "Cargo.lock"):
+                yield Path(dirpath) / name
+
+
+def pages(root):
+    """The website's pages, the blog's left out."""
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(
+            d
+            for d in dirnames
+            if d not in SKIP_DIRS and d != "blog" and not d.startswith(".")
+        )
+        for name in filenames:
+            if name.endswith(".md"):
                 yield Path(dirpath) / name
 
 
@@ -130,7 +154,10 @@ class Bump:
             return text
         new = requirement(m.group(2), self.version)
         if new is None:
-            self.warnings.append(f"{where}: left `{m.group(2)}` alone, not a plain requirement")
+            if re.search(r"\d", m.group(2)):
+                self.warnings.append(
+                    f"{where}: left `{m.group(2)}` alone, not a plain requirement"
+                )
             return text
         return text[: m.start(2)] + new + text[m.end(2) :]
 
@@ -192,20 +219,28 @@ class Bump:
         finish_dotted(len(lines))
         return out
 
-    def readme(self, lines, where):
-        """Rewrites the dependency lines of each ```toml fence."""
-        out, fence = list(lines), None
+    def markdown(self, lines, where):
+        """Rewrites the dependency lines of each ```toml fence, and each
+        inline code span outside the fences that is one."""
+        out, fence, toml, marker = list(lines), None, False, ""
         for i, line in enumerate(lines):
-            stripped = line.strip()
-            if fence is None:
-                if stripped.startswith("```") and "toml" in stripped:
-                    fence = i + 1
-            elif stripped.startswith("```"):
-                block = self.manifest(
-                    ["[dependencies]"] + lines[fence:i], where, own_packages=False
-                )
-                out[fence:i] = block[1:]
+            f = FENCE.match(line)
+            if f and fence is None:
+                fence, toml, marker = i + 1, "toml" in f.group(2), f.group(1)
+            elif f and f.group(1).startswith(marker) and not f.group(2).strip():
+                if toml:
+                    block = self.manifest(
+                        ["[dependencies]"] + lines[fence:i], where, own_packages=False
+                    )
+                    out[fence:i] = block[1:]
                 fence = None
+            elif fence is None and "`" in line:
+                out[i] = INLINE_CODE.sub(
+                    lambda m: "`" + self.manifest(
+                        ["[dependencies]", m.group(1)], f"{where}:{i + 1}", own_packages=False
+                    )[1] + "`",
+                    line,
+                )
         return out
 
 
@@ -217,6 +252,19 @@ def find_roots():
         if other != root and (other / "Cargo.toml").is_file():
             roots.append(other)
     return root, roots
+
+
+def leftovers(lines, own, old):
+    """The lines that still name one of `own` with one of the `old` versions."""
+    names = "|".join(re.escape(n) for n in sorted(own, key=len, reverse=True))
+    versions = "|".join(re.escape(v) for v in sorted(old, key=len, reverse=True))
+    crate = re.compile(rf"(?<![\w-])({names})(?![\w-])", re.IGNORECASE)
+    version = re.compile(rf"(?<![\w.])({versions})(?![\w.])")
+    return [
+        (i + 1, line.strip())
+        for i, line in enumerate(lines)
+        if crate.search(line) and version.search(line)
+    ]
 
 
 def current_versions(root):
@@ -263,24 +311,48 @@ def main():
         sys.exit(f"not a version: {given!r}")
 
     own = package_names(root)
+    old = set(current_versions(root))
+    old |= {".".join(v.split(".")[:2]) for v in old}
+    old.discard(version)
+    old.discard(".".join(version.split(".")[:2]))
     warnings = []
     bump = Bump(own, version, warnings)
     changed = []
+
+    def rewrite(path, edit):
+        # Bytes in and out, so each file keeps its own line endings.
+        lines = path.read_bytes().decode("utf-8").split("\n")
+        new = edit(lines)
+        if new != lines:
+            changed.append(path.relative_to(root.parent))
+            if not dry:
+                path.write_bytes("\n".join(new).encode("utf-8"))
+        return new
+
     for base in roots:
         for path in manifests(base):
-            if path.name == "Cargo.lock":
-                continue
-            # Bytes in and out, so each file keeps its own line endings.
-            lines = path.read_bytes().decode("utf-8").split("\n")
             where = path.relative_to(root.parent)
             if path.name == "Cargo.toml":
-                new = bump.manifest(lines, where, own_packages=base == root)
-            else:
-                new = bump.readme(lines, where)
-            if new != lines:
-                changed.append(where)
-                if not dry:
-                    path.write_bytes("\n".join(new).encode("utf-8"))
+                own_packages = base == root
+                rewrite(path, lambda lines: bump.manifest(lines, where, own_packages))
+            elif path.name == "README.md":
+                rewrite(path, lambda lines: bump.markdown(lines, where))
+
+    website = root.parent / WEBSITE
+    left = []
+    if website.is_dir():
+        for path in pages(website):
+            where = path.relative_to(root.parent)
+            new = rewrite(path, lambda lines: bump.markdown(lines, where))
+            if old:
+                left += [(where, n, text) for n, text in leftovers(new, own, old)]
+        release = website / RELEASE_FILE
+        if "viso" in own and release.is_file():
+            minor = ".".join(version.split(".")[:2])
+            rewrite(
+                release,
+                lambda lines: [RELEASE.sub(lambda m: m.group(1) + minor + m.group(3), l) for l in lines],
+            )
 
     for w in warnings:
         print(f"warning: {w}")
@@ -288,6 +360,10 @@ def main():
     print(f"{root.name} -> {version}: {verb} {len(changed)} files")
     for where in changed:
         print(f"  {where}")
+    if left:
+        print("Still naming an old version, to edit by hand:")
+        for where, n, text in left:
+            print(f"  {where}:{n}: {text}")
     if dry or not changed:
         return
 
