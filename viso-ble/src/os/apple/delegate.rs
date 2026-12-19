@@ -6,8 +6,8 @@
 //! notifications). Both simply forward the event into the shared [`State`],
 //! which resolves any waiting one-shot operation and fans out to stream sinks.
 //!
-//! Every method fires on the worker thread that owns the manager's run loop, so
-//! the `Rc<RefCell<State>>` is only ever touched from that one thread.
+//! Every method fires on the manager's serial queue, the one the tasks run on,
+//! so the `Rc<RefCell<State>>` is never touched by two threads at once.
 
 use std::cell::RefCell;
 use std::rc::Rc;

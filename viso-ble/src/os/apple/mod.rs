@@ -1,13 +1,16 @@
 //! CoreBluetooth backend (macOS + iOS), Central role.
 //!
-//! CoreBluetooth delivers everything asynchronously through a run loop and its
-//! objects (`CBCentralManager`, `CBPeripheral`) aren't `Send`. So the whole
-//! stack lives on a single **persistent worker thread** that owns its own
-//! `CFRunLoop`. Public functions post a [`Command`] to that thread and block on
-//! a reply channel; the worker performs the objc call, and the matching delegate
-//! callback later resolves the parked waiter (see [`state`]).
+//! CoreBluetooth delivers everything asynchronously on the dispatch queue its
+//! manager was made with, and its objects (`CBCentralManager`, `CBPeripheral`)
+//! aren't `Send`. So the whole stack lives on one private **serial queue**: the
+//! manager delivers its own and every peripheral's events there, and public
+//! functions post a task to it and block on a reply channel. The task performs
+//! the objc call, and the matching delegate callback later resolves the parked
+//! waiter (see [`state`]). Between tasks and events nothing runs, so the queue
+//! costs no thread and no wakeups while Bluetooth is idle.
 //!
-//! The worker is started lazily on first use and lives for the process lifetime.
+//! The queue and manager are made lazily on first use and live for the process
+//! lifetime.
 
 mod delegate;
 mod state;
@@ -18,6 +21,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::OnceLock;
 
+use dispatch2::{DispatchQueue, DispatchQueueAttr, DispatchRetained};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{AnyThread, MainThreadMarker};
@@ -26,7 +30,6 @@ use objc2_core_bluetooth::{
     CBCharacteristicWriteType, CBDescriptor, CBManagerState, CBPeripheral, CBPeripheralDelegate,
     CBUUID,
 };
-use objc2_core_foundation::{kCFRunLoopDefaultMode, CFRunLoop};
 use objc2_foundation::{NSArray, NSData, NSDictionary, NSError, NSNumber, NSString, NSUUID};
 use uuid::Uuid;
 
@@ -45,103 +48,94 @@ fn next_sink_id() -> u64 {
     NEXT_SINK_ID.fetch_add(1, Ordering::Relaxed)
 }
 
-// ── The actor handle ────────────────────────────────────────────────────────
+// ── The actor ───────────────────────────────────────────────────────────────
 
-/// A closure run on the worker thread with access to the manager + shared state.
-type Task = Box<dyn FnOnce(&CBCentralManager, &Rc<RefCell<State>>) + Send>;
-
-/// Handle to the running worker; cloneable senders let any thread post work.
-struct Actor {
-    tasks: Sender<Task>,
-    run_loop: SendRunLoop,
+/// What the queue owns: the manager, its delegate and the state the delegates
+/// and tasks share.
+struct Worker {
+    central: Retained<CBCentralManager>,
+    _delegate: Retained<CentralDelegate>,
+    state: Rc<RefCell<State>>,
 }
 
-/// A `CFRunLoop` we only ever poke via `wake_up` (thread-safe) to interrupt its
-/// timed `run_in_mode` so a freshly-posted task is picked up promptly.
-struct SendRunLoop(objc2_core_foundation::CFRetained<CFRunLoop>);
-// SAFETY: only `wake_up` is called cross-thread, which Apple documents as safe.
-unsafe impl Send for SendRunLoop {}
-unsafe impl Sync for SendRunLoop {}
+/// The serial queue every task and every CoreBluetooth event runs on, and the
+/// [`Worker`] only blocks on it touch.
+struct Actor {
+    queue: DispatchRetained<DispatchQueue>,
+    worker: Worker,
+}
+
+// SAFETY: `worker` is touched only by blocks on `queue`: the tasks `post`
+// submits and the events CoreBluetooth delivers there. A serial queue runs one
+// block at a time and orders each after the one before, so no two threads use
+// the manager, the delegates or the `Rc` at once. The queue itself is thread
+// safe.
+unsafe impl Send for Actor {}
+unsafe impl Sync for Actor {}
 
 static ACTOR: OnceLock<Actor> = OnceLock::new();
 
-/// Returns the process-wide actor, starting the worker thread on first call.
-fn actor() -> Result<&'static Actor> {
-    if let Some(actor) = ACTOR.get() {
-        return Ok(actor);
-    }
-    let actor = start_worker()?;
-    // If another thread raced us, keep the first; our worker will idle harmlessly
-    // (it can't, in practice, because start is serialised by `get_or_init` below).
-    Ok(ACTOR.get_or_init(|| actor))
+/// Returns the process-wide actor, making its queue and manager on first call.
+fn actor() -> &'static Actor {
+    ACTOR.get_or_init(start)
 }
 
-/// Spawns the worker thread and blocks until its manager + run loop are live.
-fn start_worker() -> Result<Actor> {
-    let (tasks_tx, tasks_rx) = mpsc::channel::<Task>();
-    let (ready_tx, ready_rx) = mpsc::channel::<SendRunLoop>();
-
-    std::thread::Builder::new()
-        .name("viso_ble".into())
-        .spawn(move || {
-            // The worker is not the main thread, but CoreBluetooth is happy on any
-            // thread with a run loop. The delegates are `MainThreadOnly` only to
-            // satisfy objc2's marker; they never leave this thread.
-            // SAFETY: delegates are created, used, and dropped only here, and we
-            // never call genuinely main-thread-only UIKit/AppKit APIs.
+/// Makes the queue, and the manager and its delegate on it.
+fn start() -> Actor {
+    let queue = DispatchQueue::new("viso_ble", DispatchQueueAttr::SERIAL);
+    let mut made = None;
+    {
+        let slot = Made(&mut made);
+        let on = &*queue;
+        queue.exec_sync(move || {
+            let slot = slot;
+            // The delegates are `MainThreadOnly` only to satisfy objc2's marker;
+            // CoreBluetooth calls them on `queue`, never on the main thread.
+            // SAFETY: they are made, used and dropped only on `queue` (see
+            // `Actor`), and no main-thread-only UIKit/AppKit API is called.
             let mtm = unsafe { MainThreadMarker::new_unchecked() };
-
             let state: Rc<RefCell<State>> = Rc::new(RefCell::new(State::default()));
-
-            let central = unsafe { CBCentralManager::new() };
-            let central_delegate = CentralDelegate::new(mtm, Rc::clone(&state));
+            let delegate = CentralDelegate::new(mtm, Rc::clone(&state));
             let protocol: &ProtocolObject<dyn CBCentralManagerDelegate> =
-                ProtocolObject::from_ref(&*central_delegate);
-            unsafe { central.setDelegate(Some(protocol)) };
-
-            let Some(run_loop) = CFRunLoop::current() else {
-                return;
+                ProtocolObject::from_ref(&*delegate);
+            // SAFETY: `on` is a serial queue, the one every use of the manager
+            // runs on.
+            let central = unsafe {
+                CBCentralManager::initWithDelegate_queue(
+                    CBCentralManager::alloc(),
+                    Some(protocol),
+                    Some(on),
+                )
             };
-            if ready_tx.send(SendRunLoop(run_loop)).is_err() {
-                return;
-            }
-
-            // Keep the manager + delegate alive for the whole loop.
-            let _keep_alive = (&central, &central_delegate);
-
-            loop {
-                // Drain any queued tasks, running each with the manager + state.
-                while let Ok(task) = tasks_rx.try_recv() {
-                    task(&central, &state);
-                }
-                // Service the run loop briefly so delegate callbacks fire, then
-                // loop back to pick up newly-posted tasks. `wake_up` cuts this
-                // short when a task arrives.
-                let _ = CFRunLoop::run_in_mode(unsafe { kCFRunLoopDefaultMode }, 0.1, true);
-            }
-        })
-        .map_err(|_| Error::Platform("failed to spawn bluetooth worker".into()))?;
-
-    match ready_rx.recv() {
-        Ok(run_loop) => Ok(Actor {
-            tasks: tasks_tx,
-            run_loop,
-        }),
-        Err(_) => Err(Error::Platform("bluetooth worker failed to start".into())),
+            *slot.0 = Some(Worker {
+                central,
+                _delegate: delegate,
+                state,
+            });
+        });
     }
+    let worker = made.expect("the queue ran the block before `exec_sync` returned");
+    Actor { queue, worker }
 }
 
-/// Posts a task to the worker and wakes its run loop so it runs promptly.
+/// The slot `start` fills from the queue.
+struct Made<'a>(&'a mut Option<Worker>);
+
+// SAFETY: the block writing through it runs while `start` waits in
+// `exec_sync`, and `start` reads the slot only after; the worker inside is then
+// used only on the queue (see `Actor`).
+unsafe impl Send for Made<'_> {}
+
+/// Posts a task to the queue.
 fn post<F>(task: F) -> Result<()>
 where
     F: FnOnce(&CBCentralManager, &Rc<RefCell<State>>) + Send + 'static,
 {
-    let actor = actor()?;
-    actor
-        .tasks
-        .send(Box::new(task))
-        .map_err(|_| Error::Platform("bluetooth worker is gone".into()))?;
-    actor.run_loop.0.wake_up();
+    let actor = actor();
+    actor.queue.exec_async(move || {
+        let worker = &actor.worker;
+        task(&worker.central, &worker.state);
+    });
     Ok(())
 }
 
@@ -161,7 +155,7 @@ where
     }
 }
 
-// ── Conversion helpers (worker-thread only) ─────────────────────────────────
+// ── Conversion helpers (queue only) ─────────────────────────────────────────
 
 /// Maps a `CBManagerState` to our [`AdapterState`].
 fn adapter_state_of(central: &CBCentralManager) -> AdapterState {
@@ -447,8 +441,14 @@ pub(crate) fn is_supported() -> Result<bool> {
 }
 
 pub(crate) fn adapter_state() -> Result<AdapterState> {
-    call(|central, _state, tx| {
-        let _ = tx.send(Ok(adapter_state_of(central)));
+    call(|central, state, tx| {
+        let mut state = state.borrow_mut();
+        if state.adapter_known {
+            let _ = tx.send(Ok(adapter_state_of(central)));
+        } else {
+            // A new manager reads `Unknown` until its first state update.
+            state.adapter_waiters.push(tx);
+        }
     })
 }
 
@@ -568,6 +568,7 @@ pub(crate) fn connect(id: &DeviceId) -> Result<()> {
             return;
         };
         // Wire a per-peripheral delegate so GATT callbacks reach our state.
+        // SAFETY: as for the central delegate, it lives on the queue only.
         let mtm = unsafe { MainThreadMarker::new_unchecked() };
         let pdelegate = PeripheralDelegate::new(mtm, Rc::clone(state));
         let protocol: &ProtocolObject<dyn CBPeripheralDelegate> =

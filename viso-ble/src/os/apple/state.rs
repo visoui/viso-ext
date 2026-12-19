@@ -1,8 +1,9 @@
-//! Shared worker-thread state for the CoreBluetooth backend.
+//! Shared state for the CoreBluetooth backend.
 //!
 //! Lives inside an `Rc<RefCell<State>>` shared between the command loop (which
 //! initiates objc calls) and the delegates (which receive the async results).
-//! Only ever touched on the worker thread, so the `Rc`/`RefCell` are sound.
+//! Only ever touched on the manager's serial queue, so the `Rc`/`RefCell` are
+//! sound.
 //!
 //! Each one-shot operation parks a reply `Sender` in a map keyed by the target
 //! (device, characteristic, …); the matching delegate callback pops the waiters
@@ -34,6 +35,11 @@ pub(super) type DescKey = (DeviceId, Uuid, Uuid, Uuid);
 pub(super) struct State {
     /// The most recent adapter state reported by the manager.
     pub(super) adapter: AdapterState,
+    /// Whether the manager reported its first state yet: until it does, its
+    /// `state` reads `Unknown` whatever the radio is.
+    pub(super) adapter_known: bool,
+    /// The `adapter_state` calls made before that first report.
+    pub(super) adapter_waiters: Vec<Sender<Result<AdapterState>>>,
 
     /// Peripherals we've seen (scan/connect/retrieve), keyed by device id, so a
     /// later command can reach the live objc object.
@@ -70,6 +76,10 @@ impl State {
 
     pub(super) fn on_adapter_state(&mut self, state: AdapterState) {
         self.adapter = state;
+        self.adapter_known = true;
+        for waiter in self.adapter_waiters.drain(..) {
+            let _ = waiter.send(Ok(state));
+        }
         for (_, cb) in self.adapter_sinks.iter_mut() {
             cb(state);
         }

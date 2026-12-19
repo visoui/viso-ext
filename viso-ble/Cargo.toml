@@ -63,13 +63,9 @@ objc2-core-bluetooth = { workspace = true, features = [
     "CBAdvertisementData",
     "CBError",
     "CBUUID",
+    "dispatch2",
 ] }
-objc2-core-foundation = { version = "0.3.2", default-features = false, features = [
-    "std",
-    "objc2",
-    "CFDate",
-    "CFRunLoop",
-] }
+dispatch2.workspace = true
 
 ## BlueZ is reached over the system D-Bus. `async-io` selects zbus's executor
 ## backend; `blocking-api` gives us the synchronous proxy wrappers.
