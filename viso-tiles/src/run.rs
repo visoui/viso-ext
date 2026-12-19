@@ -4,6 +4,7 @@
 //! has one thread, tasks go to the page's queue and work runs in place.
 
 use std::future::Future;
+use std::task::Poll;
 
 use viso_common::{Reply, reply};
 
@@ -41,8 +42,17 @@ where
 {
     let (completer, reply) = reply();
     imp::spawn(Box::pin(async move {
-        if !completer.is_abandoned() {
-            completer.complete(future.await.map_err(Into::into));
+        // Dropping the reply drops the future at once, ending its download.
+        let mut future = std::pin::pin!(future);
+        let out = std::future::poll_fn(|cx| {
+            if completer.poll_abandoned(cx).is_ready() {
+                return Poll::Ready(None);
+            }
+            future.as_mut().poll(cx).map(Some)
+        })
+        .await;
+        if let Some(out) = out {
+            completer.complete(out.map_err(Into::into));
         }
     }));
     reply
@@ -191,6 +201,8 @@ pub fn block_on<F: Future>(future: F) -> F::Output {
 mod tests {
     use super::*;
     use crate::Error;
+    use std::sync::mpsc::{Sender, channel};
+    use std::time::Duration;
 
     #[test]
     fn work_answers_from_the_pool() {
@@ -207,5 +219,31 @@ mod tests {
         let inner = blocking(|| Ok(5));
         let outer = spawn(async move { Ok(inner.await? + 1) });
         assert_eq!(block_on(outer), Ok(6));
+    }
+
+    /// Says when it is dropped.
+    struct Gone(Sender<()>);
+
+    impl Drop for Gone {
+        fn drop(&mut self) {
+            let _ = self.0.send(());
+        }
+    }
+
+    #[test]
+    fn dropping_a_reply_drops_the_task_waiting_for_it() {
+        let (tx, rx) = channel();
+        let gone = Gone(tx);
+        let reply = spawn(async move {
+            let _gone = gone;
+            std::future::pending::<crate::Result<()>>().await
+        });
+        assert!(
+            rx.recv_timeout(Duration::from_millis(50)).is_err(),
+            "still waiting"
+        );
+        drop(reply);
+        rx.recv_timeout(Duration::from_secs(5))
+            .expect("the task is dropped with its reply");
     }
 }

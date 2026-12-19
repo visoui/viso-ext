@@ -52,7 +52,9 @@ impl std::error::Error for ServiceError {}
 pub type ServiceResult<T> = Result<T, ServiceError>;
 
 enum Slot<T> {
-    Waiting(Option<Waker>),
+    /// Unanswered: the task awaiting the answer, and the one awaiting the
+    /// reply's drop.
+    Waiting(Option<Waker>, Option<Waker>),
     Done(ServiceResult<T>),
     Taken,
 }
@@ -70,7 +72,7 @@ pub struct Completer<T> {
 
 /// A pending reply and the completer that answers it.
 pub fn reply<T>() -> (Completer<T>, Reply<T>) {
-    let slot = Arc::new(Mutex::new(Slot::Waiting(None)));
+    let slot = Arc::new(Mutex::new(Slot::Waiting(None, None)));
     (
         Completer {
             slot: Some(slot.clone()),
@@ -113,7 +115,7 @@ impl<T> Reply<T> {
         let mut slot = lock(&self.slot);
         match std::mem::replace(&mut *slot, Slot::Taken) {
             Slot::Done(result) => Some(result),
-            waiting @ Slot::Waiting(_) => {
+            waiting @ Slot::Waiting(..) => {
                 *slot = waiting;
                 None
             }
@@ -129,8 +131,8 @@ impl<T> Future for Reply<T> {
         let mut slot = lock(&self.slot);
         match std::mem::replace(&mut *slot, Slot::Taken) {
             Slot::Done(result) => Poll::Ready(result),
-            Slot::Waiting(_) => {
-                *slot = Slot::Waiting(Some(cx.waker().clone()));
+            Slot::Waiting(_, abandon) => {
+                *slot = Slot::Waiting(Some(cx.waker().clone()), abandon);
                 Poll::Pending
             }
             // Polled again after yielding its answer.
@@ -150,7 +152,24 @@ impl<T> Completer<T> {
     pub fn is_abandoned(&self) -> bool {
         self.slot
             .as_ref()
-            .is_none_or(|slot| Arc::strong_count(slot) < 2)
+            .is_none_or(|slot| Arc::strong_count(slot) < 2 || matches!(*lock(slot), Slot::Taken))
+    }
+
+    /// Ready once the reply is dropped; until then the task polling this
+    /// is woken when it is, so work for no one can stop midway.
+    pub fn poll_abandoned(&self, cx: &mut Context<'_>) -> Poll<()> {
+        let Some(slot) = &self.slot else {
+            return Poll::Ready(());
+        };
+        match &mut *lock(slot) {
+            Slot::Waiting(_, abandon) => {
+                if !abandon.as_ref().is_some_and(|w| w.will_wake(cx.waker())) {
+                    *abandon = Some(cx.waker().clone());
+                }
+                Poll::Pending
+            }
+            _ => Poll::Ready(()),
+        }
     }
 
     fn fill(&mut self, result: ServiceResult<T>) {
@@ -158,7 +177,7 @@ impl<T> Completer<T> {
         let waker = {
             let mut slot = lock(&slot);
             match std::mem::replace(&mut *slot, Slot::Done(result)) {
-                Slot::Waiting(waker) => waker,
+                Slot::Waiting(waker, _) => waker,
                 _ => None,
             }
         };
@@ -192,10 +211,22 @@ impl<T> Drop for Completer<T> {
     }
 }
 
+impl<T> Drop for Reply<T> {
+    fn drop(&mut self) {
+        let abandon = match std::mem::replace(&mut *lock(&self.slot), Slot::Taken) {
+            Slot::Waiting(_, abandon) => abandon,
+            _ => None,
+        };
+        if let Some(waker) = abandon {
+            waker.wake();
+        }
+    }
+}
+
 impl<T> fmt::Debug for Reply<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let state = match *lock(&self.slot) {
-            Slot::Waiting(_) => "waiting",
+            Slot::Waiting(..) => "waiting",
             Slot::Done(_) => "done",
             Slot::Taken => "taken",
         };
@@ -249,6 +280,19 @@ mod tests {
         let (completer, reply) = reply::<()>();
         assert!(!completer.is_abandoned());
         drop(reply);
+        assert!(completer.is_abandoned());
+    }
+
+    #[test]
+    fn a_dropped_reply_wakes_the_work_for_it() {
+        let (completer, reply) = reply::<()>();
+        let count = Arc::new(Count(AtomicUsize::new(0)));
+        let waker = Waker::from(count.clone());
+        let mut cx = Context::from_waker(&waker);
+        assert!(completer.poll_abandoned(&mut cx).is_pending());
+        std::thread::spawn(move || drop(reply)).join().unwrap();
+        assert_eq!(count.0.load(Ordering::SeqCst), 1);
+        assert!(completer.poll_abandoned(&mut cx).is_ready());
         assert!(completer.is_abandoned());
     }
 
