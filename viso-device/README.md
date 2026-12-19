@@ -76,7 +76,7 @@ cargo run -p viso-device --example device_info
 
 ```toml
 [dependencies]
-viso-device = "0.2"
+viso-device = "0.3"
 ```
 
 ## License

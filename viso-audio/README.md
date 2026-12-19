@@ -71,7 +71,7 @@ answers from the microphone's privacy setting, and Linux never asks.
 
 ```toml
 [dependencies]
-viso-audio = "0.2"
+viso-audio = "0.3"
 ```
 
 ## License

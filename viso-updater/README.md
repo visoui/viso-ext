@@ -80,7 +80,7 @@ module.
 
 ```toml
 [dependencies]
-viso-updater = "0.2"
+viso-updater = "0.3"
 ```
 
 ## License

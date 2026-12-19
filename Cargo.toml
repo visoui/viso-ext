@@ -48,7 +48,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 authors = ["Athan <athanxiao@gmail.com>"]
 homepage = "https://viso.im/"
@@ -60,26 +60,26 @@ repository = "https://github.com/visoui/viso-ext"
 [workspace.dependencies]
 cfg-if = "1.0.5"
 log = "0.4.35"
-viso-common = { version = "0.2.0", path = "viso-common" }
-viso-audio = { version = "0.2.0", path = "viso-audio" }
-viso-video = { version = "0.2.0", path = "viso-video" }
-viso-camera = { version = "0.2.0", path = "viso-camera" }
-viso-screen-capture = { version = "0.2.0", path = "viso-screen-capture" }
-viso-net = { version = "0.2.0", path = "viso-net" }
-viso-rtc = { version = "0.2.0", path = "viso-rtc" }
-viso-local-notification = { version = "0.2.0", path = "viso-local-notification" }
+viso-common = { version = "0.3.0", path = "viso-common" }
+viso-audio = { version = "0.3.0", path = "viso-audio" }
+viso-video = { version = "0.3.0", path = "viso-video" }
+viso-camera = { version = "0.3.0", path = "viso-camera" }
+viso-screen-capture = { version = "0.3.0", path = "viso-screen-capture" }
+viso-net = { version = "0.3.0", path = "viso-net" }
+viso-rtc = { version = "0.3.0", path = "viso-rtc" }
+viso-local-notification = { version = "0.3.0", path = "viso-local-notification" }
 # Viso's own crates, from a checkout beside this one; `cargo publish` keeps
 # only the version.
-viso-gpu = { version = "0.2.0", path = "../viso/crates/gpu" }
-viso-handle = { version = "0.2.0", path = "../viso/crates/handle" }
-viso-math = { version = "0.2.0", path = "../viso/crates/math" }
-viso-media = { version = "0.2.0", path = "../viso/crates/media" }
-viso-render = { version = "0.2.0", path = "../viso/crates/render" }
-viso-image = { version = "0.2.0", path = "../viso/crates/image" }
+viso-gpu = { version = "0.3.0", path = "../viso/crates/gpu" }
+viso-handle = { version = "0.3.0", path = "../viso/crates/handle" }
+viso-math = { version = "0.3.0", path = "../viso/crates/math" }
+viso-media = { version = "0.3.0", path = "../viso/crates/media" }
+viso-render = { version = "0.3.0", path = "../viso/crates/render" }
+viso-image = { version = "0.3.0", path = "../viso/crates/image" }
 # The facade, for a plugin's `.vs` library (its `dsl` feature): without its
 # defaults, which the app chooses.
-viso = { version = "0.2.0", path = "../viso/crates/viso", default-features = false }
-viso-xr = { version = "0.2.0", path = "../viso/extras/xr" }
+viso = { version = "0.3.0", path = "../viso/crates/viso", default-features = false }
+viso-xr = { version = "0.3.0", path = "../viso/extras/xr" }
 uuid = "1.29"
 bitflags = "2.13"
 # VP8 decoded in pure Rust: no platform decodes it everywhere.
@@ -88,7 +88,7 @@ vp8-decoder = "0.1.3"
 ## Android-specific dependencies used in multiple crates in the workspace.
 jni = { version = "0.22.4", default-features = false }
 jni-sys = "0.4"
-viso-android-env = { path = "viso-android-env", version = "0.2.0" }
+viso-android-env = { path = "viso-android-env", version = "0.3.0" }
 
 # Apple (macOS/iOS/tvOS)
 block2 = "0.6.2"

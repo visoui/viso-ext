@@ -47,7 +47,7 @@ app's own:
 
 ```toml
 [dependencies]
-viso-push = { version = "0.2", features = ["dsl"] }
+viso-push = { version = "0.3", features = ["dsl"] }
 ```
 
 ```vs
@@ -126,7 +126,7 @@ data's `image`, or FCM's `notification.image`.
   extension_profiles`.
 
   ```toml
-  viso-push = { version = "0.2", features = ["images"] }
+  viso-push = { version = "0.3", features = ["images"] }
   ```
 
 - **Android** fetches the picture itself before showing the notification,
@@ -193,7 +193,7 @@ into the app.
 
 ```toml
 [dependencies]
-viso-push = "0.2"
+viso-push = "0.3"
 ```
 
 ## License

@@ -31,7 +31,7 @@ pattern at the rate asked.
 
 ```toml
 [dependencies]
-viso-screen-capture = "0.2"
+viso-screen-capture = "0.3"
 ```
 
 ## License

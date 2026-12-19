@@ -54,7 +54,7 @@ AuthSession::new(
 
 ```toml
 [dependencies]
-viso-auth-web = "0.2"
+viso-auth-web = "0.3"
 ```
 
 ## License

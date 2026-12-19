@@ -27,7 +27,7 @@ cfg-if.workspace = true
 jni = { version = "0.22.4", default-features = false }
 # Use the local `viso-android-env` (default `ndk-context` backend), same as the
 # other sibling crates.
-viso-android-env = { path = "../viso-android-env", version = "0.2.0" }
+viso-android-env = { path = "../viso-android-env", version = "0.3.0" }
 
 [target.'cfg(target_os = "ios")'.dependencies]
 objc2.workspace = true

@@ -147,7 +147,7 @@ cargo run -p viso-network --example wifi_info
 
 ```toml
 [dependencies]
-viso-network = "0.2"
+viso-network = "0.3"
 ```
 
 ## License

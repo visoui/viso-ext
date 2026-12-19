@@ -180,7 +180,7 @@ on each section), and it sends the first of the other side's it can.
 
 ```toml
 [dependencies]
-viso-rtc = { version = "0.2", features = ["camera"] }
+viso-rtc = { version = "0.3", features = ["camera"] }
 ```
 
 Features: `view` (on by default) shows remote tracks in `Video` views;

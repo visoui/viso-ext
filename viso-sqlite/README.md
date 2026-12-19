@@ -143,7 +143,7 @@ the app's own:
 
 ```toml
 [dependencies]
-viso-sqlite = { version = "0.2", features = ["dsl"] }
+viso-sqlite = { version = "0.3", features = ["dsl"] }
 ```
 
 ```vs
@@ -232,7 +232,7 @@ the NDK's `clang` and `llvm-ar`.
 
 ```toml
 [dependencies]
-viso-sqlite = "0.2"
+viso-sqlite = "0.3"
 ```
 
 ## License

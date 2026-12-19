@@ -67,7 +67,7 @@ into blocks that survive lossy coding (`mock::counter`).
 
 ```toml
 [dependencies]
-viso-video = "0.2"
+viso-video = "0.3"
 ```
 
 ## License

@@ -91,7 +91,7 @@ the developer's machine.
 
 ```toml
 [dependencies]
-viso-net = "0.2"
+viso-net = "0.3"
 # With WebTransport:
 # viso-net = { version = "0.1", features = ["webtransport"] }
 ```

@@ -1,6 +1,6 @@
 [package]
 name = "viso-tiles"
-version = "0.2.0"
+version = "0.3.0"
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
@@ -14,7 +14,7 @@ categories.workspace = true
 
 [dependencies]
 viso-common.workspace = true
-viso-net = { path = "../viso-net", version = "0.2.0", default-features = false }
+viso-net = { path = "../viso-net", version = "0.3.0", default-features = false }
 # Deflate for gzip-compressed tiles and directories, in pure Rust.
 miniz_oxide = "0.9"
 # Brotli and Zstandard decoders for tiles and directories, in pure Rust.
@@ -23,7 +23,7 @@ ruzstd = { version = "0.9", default-features = false, features = ["std", "hash"]
 
 # The disk cache's default place, off the web.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-viso-dir = { path = "../viso-dir", version = "0.2.0" }
+viso-dir = { path = "../viso-dir", version = "0.3.0" }
 
 # The page's own task queue, which runs HTTP-backed lookups.
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]

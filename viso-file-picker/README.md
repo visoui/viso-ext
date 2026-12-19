@@ -114,7 +114,7 @@ records each one, for headless tests of code that picks or saves files.
 
 ```toml
 [dependencies]
-viso-file-picker = "0.2"
+viso-file-picker = "0.3"
 ```
 
 ## License

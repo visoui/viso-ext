@@ -114,7 +114,7 @@ variable that lives as long as you need the updates.
 
 ```toml
 [dependencies]
-viso-connectivity = "0.2"
+viso-connectivity = "0.3"
 ```
 
 ## License

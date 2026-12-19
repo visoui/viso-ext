@@ -75,7 +75,7 @@ where the platform has the sensor, and set the app's level from it.
 
 ```toml
 [dependencies]
-viso-brightness = "0.2"
+viso-brightness = "0.3"
 ```
 
 ## License

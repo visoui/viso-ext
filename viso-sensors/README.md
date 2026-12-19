@@ -79,7 +79,7 @@ cargo run -p viso-sensors --example sensors
 
 ```toml
 [dependencies]
-viso-sensors = "0.2"
+viso-sensors = "0.3"
 ```
 
 ## License
